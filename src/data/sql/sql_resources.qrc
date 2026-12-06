@@ -1,0 +1,7 @@
+<RCC>
+    <qresource prefix="/olkha/sql">
+        <file>001_schema.sql</file>
+        <file>002_v2_features.sql</file>
+        <file>seed_demo.sql</file>
+    </qresource>
+</RCC>
