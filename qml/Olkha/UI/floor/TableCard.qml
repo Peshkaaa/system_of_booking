@@ -1,0 +1,543 @@
+import QtQuick
+import QtQuick.Layouts
+import QtQuick.Controls.Basic
+import Olkha.UI
+
+OCard {
+    id: root
+    property var appController: null
+    property int tableId: 1
+    property string tableCode: "W1"
+    property string tableZone: ""
+    property int tableCapacity: 2
+    property string depositText: ""
+    property double tableRating: 0.0
+    property var features: []
+    property string description: ""
+    property int occupancy: 0
+    property string statusText: ""
+    property string freeWindowText: ""
+    property string guestBadge: ""
+    property var reviewsList: []
+    property var activeReservation: ({})
+
+    signal bookOnlineClicked()
+    signal seatWalkInClicked()
+    signal rescheduleRequested(int reservationId)
+    signal commentRequested(int reservationId, string bookingCode, string guestName, string currentComment)
+    signal receiptRequested(int reservationId, string bookingCode)
+
+    readonly property bool hasActiveVisit: !!(activeReservation && activeReservation.hasActive)
+
+    onTableIdChanged: {
+        if (quickPartySpin.value > tableCapacity) {
+            quickPartySpin.value = Math.max(1, tableCapacity)
+        }
+    }
+
+    title: tableId > 0 ? ("Столик #" + tableId + " [" + tableCode + "]") : "Столик не выбран"
+    subtitle: tableId > 0 ? (tableZone + " • вместимость до " + tableCapacity + " персон") : "Нет активных столиков в зале"
+
+    // ========================================================================
+    // 1. Индикатор текущего статуса и рейтинга стола
+    // ========================================================================
+    Rectangle {
+        Layout.fillWidth: true
+        implicitHeight: statusCol.implicitHeight + Theme.s3
+        radius: Theme.rMd
+        color: {
+            if (root.occupancy === 2) return Theme.statusSeatedBg
+            if (root.occupancy === 1) return Theme.statusBookedBg
+            return Theme.statusFreeBg
+        }
+        border.width: 1
+        border.color: {
+            if (root.occupancy === 2) return Theme.statusSeated
+            if (root.occupancy === 1) return Theme.statusBooked
+            return Theme.statusFree
+        }
+
+        ColumnLayout {
+            id: statusCol
+            anchors.fill: parent
+            anchors.margins: Theme.s2
+            spacing: 2
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 6
+
+                Rectangle {
+                    width: 8
+                    height: 8
+                    radius: 4
+                    color: {
+                        if (root.occupancy === 2) return Theme.statusSeated
+                        if (root.occupancy === 1) return Theme.statusBooked
+                        return Theme.statusFree
+                    }
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    text: root.statusText
+                    color: {
+                        if (root.occupancy === 2) return Theme.statusSeated
+                        if (root.occupancy === 1) return Theme.statusBooked
+                        return Theme.statusFree
+                    }
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontMd
+                    font.weight: Font.Bold
+                    elide: Text.ElideRight
+                }
+
+                Row {
+                    visible: root.tableRating > 0
+                    spacing: 3
+                    OIcon {
+                        name: "star"
+                        size: 12
+                        iconColor: Theme.accent
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                    Text {
+                        text: root.tableRating.toFixed(2)
+                        color: Theme.accent
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontSm
+                        font.weight: Font.Bold
+                    }
+                }
+            }
+
+            Text {
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                text: root.freeWindowText
+                color: Theme.textSecondary
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontXs
+                elide: Text.ElideRight
+            }
+        }
+    }
+
+    // ========================================================================
+    // 2А. КОНТЕКСТ ЗАНЯТОГО / ЗАБРОНИРОВАННОГО СТОЛА: Управление визитом здесь
+    // ========================================================================
+    Rectangle {
+        visible: root.hasActiveVisit
+        Layout.fillWidth: true
+        implicitHeight: activeCol.implicitHeight + Theme.s4
+        radius: Theme.rMd
+        color: Theme.surfaceRaised
+        border.width: 1
+        border.color: Theme.accent
+        clip: true
+
+        ColumnLayout {
+            id: activeCol
+            anchors.fill: parent
+            anchors.margins: Theme.s3
+            spacing: 6
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 6
+
+                Text {
+                    text: root.activeReservation.bookingCode || ""
+                    color: Theme.accent
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontMd
+                    font.weight: Font.Bold
+                }
+
+                OStatusPill {
+                    status: root.activeReservation.status || "confirmed"
+                    label: root.activeReservation.statusLabel || ""
+                }
+
+                Item { Layout.fillWidth: true }
+
+                Text {
+                    text: root.activeReservation.totalAmountText || ""
+                    color: Theme.textPrimary
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSm
+                    font.weight: Font.Bold
+                }
+            }
+
+            Text {
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                text: (root.activeReservation.guestName || "") + " (" + (root.activeReservation.guestPhone || "-") + ")"
+                color: Theme.textPrimary
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSm
+                font.weight: Font.DemiBold
+                elide: Text.ElideRight
+            }
+
+            Text {
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                text: (root.activeReservation.intervalText || "") + " • " + (root.activeReservation.partySize || 2) + " чел. • " + (root.activeReservation.occasion || "")
+                color: Theme.textSecondary
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontXs
+                elide: Text.ElideRight
+            }
+
+            Text {
+                visible: !!(root.activeReservation.preorderSummary && root.activeReservation.preorderSummary !== "Без предзаказа")
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                text: "Предзаказ: " + (root.activeReservation.preorderSummary || "")
+                color: Theme.accent
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontXs
+                elide: Text.ElideRight
+            }
+
+            Text {
+                visible: !!(root.activeReservation.comment && root.activeReservation.comment.length > 0)
+                Layout.fillWidth: true
+                text: "Пожелание: " + (root.activeReservation.comment || "")
+                color: Theme.textMuted
+                font.family: Theme.fontFamily
+                font.pixelSize: 11
+                font.italic: true
+                wrapMode: Text.WordWrap
+            }
+
+            Flow {
+                Layout.fillWidth: true
+                spacing: 6
+
+                OButton {
+                    visible: !!root.activeReservation.canCheckIn
+                    compact: true
+                    variant: "success"
+                    iconName: "check"
+                    text: "Check-in"
+                    onClicked: if (root.appController) root.appController.checkInReservation(root.activeReservation.reservationId)
+                }
+
+                OButton {
+                    visible: !!root.activeReservation.canCheckOut
+                    compact: true
+                    variant: "primary"
+                    iconName: "check"
+                    text: "Check-out"
+                    onClicked: if (root.appController) root.appController.checkOutReservation(root.activeReservation.reservationId)
+                }
+
+                OButton {
+                    visible: !!root.activeReservation.canReschedule
+                    compact: true
+                    variant: "secondary"
+                    iconName: "clock"
+                    text: "Перенос"
+                    onClicked: root.rescheduleRequested(root.activeReservation.reservationId)
+                }
+
+                OButton {
+                    compact: true
+                    variant: "secondary"
+                    iconName: "edit"
+                    text: "Коммент."
+                    onClicked: root.commentRequested(
+                        root.activeReservation.reservationId,
+                        root.activeReservation.bookingCode,
+                        root.activeReservation.guestName,
+                        root.activeReservation.comment || "")
+                }
+
+                OButton {
+                    compact: true
+                    variant: "secondary"
+                    iconName: "receipt"
+                    text: "Чек"
+                    onClicked: root.receiptRequested(
+                        root.activeReservation.reservationId,
+                        root.activeReservation.bookingCode)
+                }
+
+                OButton {
+                    visible: !!root.activeReservation.canMarkNoShow
+                    compact: true
+                    variant: "secondary"
+                    iconName: "ban"
+                    text: "Неявка"
+                    onClicked: if (root.appController) root.appController.markReservationNoShow(root.activeReservation.reservationId)
+                }
+
+                OButton {
+                    visible: !!root.activeReservation.canCancel
+                    compact: true
+                    variant: "danger"
+                    iconName: "close"
+                    text: "Отменить"
+                    onClicked: if (root.appController) root.appController.cancelReservation(root.activeReservation.reservationId)
+                }
+            }
+        }
+    }
+
+    // ========================================================================
+    // 2Б. КОНТЕКСТ СВОБОДНОГО СТОЛА: Мгновенная посадка и бронь без смены экрана
+    // ========================================================================
+    Rectangle {
+        visible: !root.hasActiveVisit && root.tableId > 0
+        Layout.fillWidth: true
+        implicitHeight: quickFormCol.implicitHeight + Theme.s4
+        radius: Theme.rMd
+        color: Theme.surfaceRaised
+        border.width: 1
+        border.color: Theme.border
+        clip: true
+
+        ColumnLayout {
+            id: quickFormCol
+            anchors.fill: parent
+            anchors.margins: Theme.s3
+            spacing: 6
+
+            Text {
+                Layout.fillWidth: true
+                text: "Быстрое оформление на " + (root.appController ? root.appController.selectedTimeText : "19:00")
+                color: Theme.textPrimary
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSm
+                font.weight: Font.Bold
+                elide: Text.ElideRight
+            }
+
+            OTextField {
+                id: quickNameField
+                Layout.fillWidth: true
+                placeholderText: "Имя гостя (для Walk-in необязательно)"
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 6
+
+                OTextField {
+                    id: quickPhoneField
+                    Layout.fillWidth: true
+                    placeholderText: "+375 (29) 123-45-67"
+                    onEditingFinished: {
+                        if (root.appController && text.trim().length >= 7) {
+                            var prof = root.appController.lookupGuestProfileByPhone(text)
+                            if (prof.found && quickNameField.text.trim().length === 0) {
+                                quickNameField.text = prof.name
+                            }
+                        }
+                    }
+                }
+
+                OSpinBox {
+                    id: quickPartySpin
+                    value: Math.min(2, Math.max(1, root.tableCapacity))
+                    from: 1
+                    to: Math.max(1, root.tableCapacity)
+                    suffix: " чел."
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 6
+
+                OButton {
+                    Layout.fillWidth: true
+                    compact: true
+                    variant: "success"
+                    iconName: "users"
+                    text: "Посадить (Walk-in)"
+                    onClicked: {
+                        if (!root.appController) return
+                        if (root.appController.quickSubmitOnSelectedTable(
+                                "walk_in",
+                                quickNameField.text,
+                                quickPhoneField.text,
+                                quickPartySpin.value,
+                                "Обычный визит",
+                                "")) {
+                            quickNameField.text = ""
+                            quickPhoneField.text = ""
+                        }
+                    }
+                }
+
+                OButton {
+                    Layout.fillWidth: true
+                    compact: true
+                    variant: "primary"
+                    iconName: "calendar"
+                    text: "Бронь"
+                    onClicked: {
+                        if (!root.appController) return
+                        if (quickNameField.text.trim().length === 0 && quickPhoneField.text.trim().length === 0) {
+                            root.bookOnlineClicked()
+                            return
+                        }
+                        if (root.appController.quickSubmitOnSelectedTable(
+                                "online",
+                                quickNameField.text,
+                                quickPhoneField.text,
+                                quickPartySpin.value,
+                                "Обычный визит",
+                                "")) {
+                            quickNameField.text = ""
+                            quickPhoneField.text = ""
+                        }
+                    }
+                }
+            }
+
+            OButton {
+                Layout.fillWidth: true
+                compact: true
+                variant: "ghost"
+                iconName: "utensils"
+                text: "Оформить с предзаказом блюд →"
+                onClicked: root.bookOnlineClicked()
+            }
+        }
+    }
+
+    // ========================================================================
+    // 3. Паспорт столика: Депозит, удобства и отзывы гостей
+    // ========================================================================
+    Text {
+        Layout.fillWidth: true
+        Layout.minimumWidth: 0
+        text: root.description
+        color: Theme.textSecondary
+        font.family: Theme.fontFamily
+        font.pixelSize: Theme.fontXs
+        wrapMode: Text.WordWrap
+    }
+
+    RowLayout {
+        visible: root.tableId > 0
+        Layout.fillWidth: true
+        spacing: 6
+        Text {
+            text: "Депозит:"
+            color: Theme.textMuted
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontXs
+        }
+        Text {
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            text: root.depositText
+            color: Theme.accent
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontXs
+            font.weight: Font.DemiBold
+            elide: Text.ElideRight
+        }
+    }
+
+    Flow {
+        visible: root.tableId > 0 && root.features.length > 0
+        Layout.fillWidth: true
+        spacing: 5
+
+        Repeater {
+            model: root.features
+            delegate: OChip {
+                checkable: false
+                interactive: false
+                selected: true
+                text: modelData
+            }
+        }
+    }
+
+    Text {
+        visible: root.tableId > 0
+        Layout.fillWidth: true
+        Layout.minimumWidth: 0
+        text: "Отзывы о столике (" + root.reviewsList.length + "):"
+        color: Theme.textPrimary
+        font.family: Theme.fontFamily
+        font.pixelSize: Theme.fontXs
+        font.weight: Font.DemiBold
+        elide: Text.ElideRight
+    }
+
+    ListView {
+        Layout.fillWidth: true
+        Layout.fillHeight: true
+        Layout.minimumHeight: 68
+        clip: true
+        spacing: 6
+        model: root.reviewsList
+
+        delegate: Rectangle {
+            width: ListView.view.width
+            implicitHeight: revCol.implicitHeight + Theme.s2 * 2
+            radius: Theme.rSm
+            color: Theme.surfaceRaised
+            border.width: 1
+            border.color: Theme.border
+            clip: true
+
+            ColumnLayout {
+                id: revCol
+                anchors.fill: parent
+                anchors.margins: Theme.s2
+                spacing: 2
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+                    OIcon { name: "star"; size: 10; iconColor: Theme.accent }
+                    Text {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        text: modelData.rating + "/5 • " + modelData.authorName
+                        color: Theme.accent
+                        font.family: Theme.fontFamily
+                        font.pixelSize: 11
+                        font.weight: Font.Bold
+                        elide: Text.ElideRight
+                    }
+                    Text {
+                        text: modelData.reviewDate
+                        color: Theme.textMuted
+                        font.family: Theme.fontFamily
+                        font.pixelSize: 10
+                    }
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    text: "«" + modelData.comment + "»"
+                    color: Theme.textPrimary
+                    font.family: Theme.fontFamily
+                    font.pixelSize: 11
+                    wrapMode: Text.WordWrap
+                }
+            }
+        }
+
+        Text {
+            anchors.centerIn: parent
+            visible: root.reviewsList.length === 0
+            text: "Пока нет отзывов об этом столике"
+            color: Theme.textMuted
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontXs
+        }
+    }
+}
