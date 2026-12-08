@@ -1,0 +1,473 @@
+#include "core/services/AnalyticsService.hpp"
+#include "core/services/DaySchedule.hpp"
+#include "core/services/PricingService.hpp"
+#include "core/services/RecommendationServices.hpp"
+#include "core/services/ReservationService.hpp"
+#include "data/Database.hpp"
+#include "data/SqlRepositories.hpp"
+#include <QSqlQuery>
+#include <QTemporaryDir>
+#include <QtTest>
+
+using namespace Olkha;
+
+class TestData : public QObject {
+    Q_OBJECT
+
+private slots:
+    void testMigrationsAndSeedDataParity() {
+        Database db(QStringLiteral("test_data_conn"));
+        const QDate refDate(2026, 10, 29);
+        const auto openRes = db.open(QStringLiteral(":memory:"), true, refDate);
+        QVERIFY2(openRes.isOk(), qPrintable(openRes.error()));
+        QCOMPARE(db.schemaVersion(), Database::CURRENT_SCHEMA_VERSION);
+        QCOMPARE(db.schemaVersion(), 2);
+
+        SqlTableRepository tableRepo(db);
+        SqlDishRepository dishRepo(db);
+        SqlReservationRepository resRepo(db);
+        SqlWaitlistRepository wlRepo(db);
+        SqlReviewRepository revRepo(db);
+        SqlGuestRepository guestRepo(db);
+        SqlStaffRepository staffRepo(db);
+
+        // 1. 12 столов с пропорциональными координатами и формами + депозит VIP-ложи V1 = 150 BYN
+        const auto tables = tableRepo.getAllTables();
+        QCOMPARE(static_cast<int>(tables.size()), 12);
+        const TableInfo v1 = tableRepo.getTableById(9);
+        QCOMPARE(v1.code, QStringLiteral("V1"));
+        QCOMPARE(v1.minDeposit.minor(), 15000);
+        QVERIFY(v1.planX > 0.0 && v1.planY > 0.0);
+
+        // 2. 14 блюд и цена авторских драников (#7) = 34 BYN
+        const auto dishes = dishRepo.getAllDishes();
+        QCOMPARE(static_cast<int>(dishes.size()), 14);
+        const DishInfo draniki = dishRepo.getDishById(7);
+        QCOMPARE(draniki.price.minor(), 3400);
+
+        // 3. 4 демо-брони с белорусскими номерами +375 и сумма предзаказа #1001 = 162 BYN (без скидки)
+        const auto reservations = resRepo.getReservationsByDate(refDate);
+        QCOMPARE(static_cast<int>(reservations.size()), 4);
+        for (const auto& r : reservations) {
+            QVERIFY(r.guestPhone.startsWith(QStringLiteral("+375")));
+        }
+
+        PricingService::resetRuntimeParameters();
+        const ReservationInfo r1001 = resRepo.getReservationById(1001);
+        QCOMPARE(r1001.bookingCode, QStringLiteral("BK-1001"));
+        const Money raw1001 = PricingService::calculateRawPreorderSubtotal(r1001.preorder);
+        const Money disc1001 = PricingService::calculatePreorderTotal(r1001.preorder, r1001.channel);
+        QCOMPARE(raw1001.minor(), 16200);
+        QCOMPARE(disc1001.minor(), 15390);
+
+        // 4. Мягкое удаление блюда не ломает исторический предзаказ брони #1001
+        const auto delRes = dishRepo.softDeleteDish(1);
+        QVERIFY(delRes.isOk());
+        QCOMPARE(static_cast<int>(dishRepo.getAllDishes(false).size()), 13);
+        const ReservationInfo r1001After = resRepo.getReservationById(1001);
+        QCOMPARE(PricingService::calculateRawPreorderSubtotal(r1001After.preorder).minor(), 16200);
+
+        // 5. PIN-авторизация персонала (PBKDF2-HMAC-SHA256 + совместимость со старыми SHA-256 + 6-значный PIN)
+        const QString pbkdfHash = Database::hashPinWithSalt(QStringLiteral("482910"), QStringLiteral("test_salt"));
+        QVERIFY(pbkdfHash.startsWith(QStringLiteral("pbkdf2$100000$")));
+        QVERIFY(Database::verifyPinWithSalt(QStringLiteral("482910"), QStringLiteral("test_salt"), pbkdfHash));
+        QVERIFY(!Database::verifyPinWithSalt(QStringLiteral("482911"), QStringLiteral("test_salt"), pbkdfHash));
+
+        const StaffUser mgr = staffRepo.authenticateByPin(QStringLiteral("0000"));
+        QVERIFY(mgr.id > 0);
+        QCOMPARE(mgr.role, StaffRole::Manager);
+        const StaffUser hst = staffRepo.authenticateByPin(QStringLiteral("1111"));
+        QVERIFY(hst.id > 0);
+        QCOMPARE(hst.role, StaffRole::Hostess);
+        QVERIFY(staffRepo.hasDefaultDemoPins());
+        QCOMPARE(staffRepo.authenticateByPin(QStringLiteral("9999")).id, 0);
+
+        // Проверяем 6-значный PIN-код и исчезновение флага стартовых кодов после смены обоих PIN
+        QVERIFY(staffRepo.updateStaffPin(mgr.id, QStringLiteral("654321")).isOk());
+        QVERIFY(staffRepo.updateStaffPin(hst.id, QStringLiteral("246810")).isOk());
+        QVERIFY(!staffRepo.hasDefaultDemoPins());
+        QCOMPARE(staffRepo.authenticateByPin(QStringLiteral("654321")).id, mgr.id);
+        QCOMPARE(staffRepo.authenticateByPin(QStringLiteral("246810")).id, hst.id);
+        QCOMPARE(staffRepo.authenticateByPin(QStringLiteral("0000")).id, 0);
+
+        // 6. Waitlist фильтруется строго по выбранной дате
+        QCOMPARE(static_cast<int>(wlRepo.getWaitlistByDate(refDate).size()), 1);
+        QCOMPARE(static_cast<int>(wlRepo.getWaitlistByDate(refDate.addDays(3)).size()), 0);
+    }
+
+    void testCommentSafeSqlParserAndGuestIntegrity() {
+        Database db(QStringLiteral("test_integrity_conn"));
+        const QDate refDate(2026, 10, 29);
+        QVERIFY(db.open(QStringLiteral(":memory:"), true, refDate).isOk());
+
+        // Проверяем парсер SQL с точками с запятой в комментариях и строковых литералах
+        const QString trickySql = QStringLiteral(
+            "-- Комментарий с точкой с запятой; не должен рвать оператор!\n"
+            "/* Блочный комментарий; тоже безопасен; */\n"
+            "UPDATE settings SET value = 'Тест; подстрока' WHERE key = 'restaurant_subtitle';\n");
+        const auto scriptRes = db.executeSqlScript(trickySql);
+        QVERIFY2(scriptRes.isOk(), qPrintable(scriptRes.error()));
+
+        SqlReservationRepository resRepo(db);
+        SqlGuestRepository guestRepo(db);
+
+        // Имя существующего гостя НЕ перезаписывается словом «Гость» при новом заказе с тем же номером разного форматирования
+        const QString foundBefore = resRepo.findGuestNameByPhone(QStringLiteral("8 (029) 655-12-34"));
+        QCOMPARE(foundBefore, QStringLiteral("Алексей Ковалёв"));
+
+        ReservationInfo walkInSamePhone;
+        walkInSamePhone.guestName = QStringLiteral("Гость");
+        walkInSamePhone.guestPhone = QStringLiteral("80296551234");
+        walkInSamePhone.visitDate = refDate;
+        walkInSamePhone.startMinutes = 14 * 60;
+        walkInSamePhone.durationMinutes = 60;
+        walkInSamePhone.partySize = 2;
+        walkInSamePhone.tableId = 2;
+        walkInSamePhone.channel = BookingChannel::WalkIn;
+        walkInSamePhone.status = ReservationStatus::Seated;
+
+        QString outCode1;
+        const auto addSameRes = resRepo.insertReservation(walkInSamePhone, outCode1);
+        QVERIFY2(addSameRes.isOk(), qPrintable(addSameRes.error()));
+        QCOMPARE(resRepo.findGuestNameByPhone(QStringLiteral("+375296551234")),
+                 QStringLiteral("Алексей Ковалёв"));
+
+        // Анонимный Walk-in без телефона получает guest_id = NULL и не плодит мусор в таблице guests
+        const int guestsBefore = static_cast<int>(guestRepo.getAllGuests().size());
+        ReservationInfo anonWalkIn;
+        anonWalkIn.guestName = QStringLiteral("Гость у стойки");
+        anonWalkIn.guestPhone = QString{};
+        anonWalkIn.visitDate = refDate;
+        anonWalkIn.startMinutes = 12 * 60;
+        anonWalkIn.durationMinutes = 60;
+        anonWalkIn.partySize = 2;
+        anonWalkIn.tableId = 6;
+        anonWalkIn.channel = BookingChannel::WalkIn;
+        anonWalkIn.status = ReservationStatus::Seated;
+
+        QString outCode2;
+        const auto anonRes = resRepo.insertReservation(anonWalkIn, outCode2);
+        QVERIFY2(anonRes.isOk(), qPrintable(anonRes.error()));
+        const ReservationInfo loadedAnon = resRepo.getReservationById(anonRes.value());
+        QCOMPARE(loadedAnon.guestId, 0);
+        QCOMPARE(static_cast<int>(guestRepo.getAllGuests().size()), guestsBefore);
+    }
+
+    void testRecommenderUndoSeatedAndBackupRotation() {
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+        const QString dbPath = tempDir.filePath(QStringLiteral("olkha_test.sqlite3"));
+
+        Database db(QStringLiteral("test_flow_conn"));
+        const QDate refDate(2026, 10, 29);
+        QVERIFY(db.open(dbPath, true, refDate).isOk());
+
+        // Проверяем ротацию бэкапов (максимум 3 копии при тесте)
+        for (int i = 0; i < 5; ++i) {
+            const auto bRes = db.createBackup(3);
+            QVERIFY2(bRes.isOk(), qPrintable(bRes.error()));
+            QTest::qWait(5);
+        }
+        QVERIFY(db.listBackups().size() <= 3);
+
+        SqlTableRepository tableRepo(db);
+        SqlDishRepository dishRepo(db);
+        SqlReservationRepository resRepo(db);
+        SqlWaitlistRepository wlRepo(db);
+        SqlReviewRepository revRepo(db);
+        SqlGuestRepository guestRepo(db);
+
+        AvailabilityService avail(tableRepo, resRepo);
+        TableRecommender tblRec(avail, revRepo);
+        MenuComposer menuComp(dishRepo, revRepo);
+        ReservationService resSvc(tableRepo, dishRepo, resRepo, wlRepo, avail, tblRec, &guestRepo);
+
+        // Чёрный список блокирует создание бронирования
+        GuestProfile blGuest = guestRepo.findGuestByPhone(QStringLiteral("+375296551234"));
+        QVERIFY(blGuest.id > 0);
+        blGuest.isBlacklisted = true;
+        QVERIFY(guestRepo.saveGuest(blGuest).isOk());
+
+        ReservationInfo blockedDraft;
+        blockedDraft.guestName = blGuest.name;
+        blockedDraft.guestPhone = blGuest.phone;
+        blockedDraft.visitDate = refDate;
+        blockedDraft.startMinutes = 15 * 60;
+        blockedDraft.durationMinutes = 90;
+        blockedDraft.partySize = 2;
+        blockedDraft.tableId = 2;
+        blockedDraft.channel = BookingChannel::Online;
+        QVERIFY(!resSvc.createReservation(blockedDraft).isOk());
+
+        // Снимаем чёрный список и проверяем восстановление отменённой Seated-посадки
+        blGuest.isBlacklisted = false;
+        QVERIFY(guestRepo.saveGuest(blGuest).isOk());
+
+        // Бронь #1002 в демо-базе имеет статус Seated
+        QCOMPARE(resRepo.getReservationById(1002).status, ReservationStatus::Seated);
+        QVERIFY(resSvc.changeStatus(1002, ReservationStatus::Cancelled).isOk());
+        QVERIFY(resSvc.restoreCancelled(1002, ReservationStatus::Seated).isOk());
+        QCOMPARE(resRepo.getReservationById(1002).status, ReservationStatus::Seated);
+
+        // Проверка восстановления базы данных из резервной копии
+        const auto snapBefore = db.createBackup(5);
+        QVERIFY2(snapBefore.isOk(), qPrintable(snapBefore.error()));
+        const QString snapName = QFileInfo(snapBefore.value()).fileName();
+        QVERIFY(dishRepo.softDeleteDish(2).isOk());
+        QCOMPARE(static_cast<int>(dishRepo.getAllDishes(false).size()), 13);
+        const auto restRes = db.restoreFromBackup(snapName);
+        QVERIFY2(restRes.isOk(), qPrintable(restRes.error()));
+        QCOMPARE(static_cast<int>(dishRepo.getAllDishes(false).size()), 14);
+    }
+
+    void testEmptyDatabaseFullWorkflow() {
+        Database db(QStringLiteral("test_empty_db_conn"));
+        const QDate refDate(2026, 10, 29);
+        const auto openRes = db.open(QStringLiteral(":memory:"), /*seedDemoIfEmpty=*/false, refDate);
+        QVERIFY2(openRes.isOk(), qPrintable(openRes.error()));
+
+        SqlTableRepository tableRepo(db);
+        SqlDishRepository dishRepo(db);
+        SqlReservationRepository resRepo(db);
+        SqlWaitlistRepository wlRepo(db);
+        SqlReviewRepository revRepo(db);
+        SqlGuestRepository guestRepo(db);
+        SqlStaffRepository staffRepo(db);
+
+        QCOMPARE(static_cast<int>(tableRepo.getAllTables().size()), 0);
+        QCOMPARE(static_cast<int>(dishRepo.getAllDishes().size()), 0);
+        QCOMPARE(static_cast<int>(resRepo.getReservationsByDate(refDate).size()), 0);
+        QCOMPARE(static_cast<int>(wlRepo.getWaitlistByDate(refDate).size()), 0);
+        QCOMPARE(static_cast<int>(revRepo.getReviews().size()), 0);
+        QCOMPARE(static_cast<int>(guestRepo.getAllGuests().size()), 0);
+        QVERIFY(staffRepo.getAllStaff().size() >= 2); // Default manager & hostess always created
+
+        // Аналитика и расписание на абсолютно пустой БД не падают
+        AnalyticsService analytics(wlRepo, revRepo);
+        const auto summary = analytics.computePeriodSummary({}, {}, refDate, refDate, {});
+        QCOMPARE(summary.onlineBookings + summary.walkInBookings, 0);
+        QCOMPARE(summary.factRevenue.minor(), 0);
+
+        // Добавление первого стола на пустой БД (где нет даже записей в zones) должно авто-создавать зону без ошибки FK
+        TableInfo t;
+        t.code = QStringLiteral("A1");
+        t.zone = QStringLiteral("Основной зал");
+        t.capacity = 4;
+        t.shape = QStringLiteral("rect");
+        t.planX = 0.5;
+        t.planY = 0.5;
+        const auto addTblRes = tableRepo.addTable(t);
+        QVERIFY2(addTblRes.isOk(), qPrintable(addTblRes.error()));
+        QCOMPARE(static_cast<int>(tableRepo.getAllTables().size()), 1);
+
+        // Редактирование зоны стола на чистой БД (где новой зоны ещё нет) должно реально менять зону!
+        TableInfo edited = tableRepo.getTableById(addTblRes.value());
+        edited.zone = QStringLiteral("VIP-каминная");
+        const auto updRes = tableRepo.updateTable(edited);
+        QVERIFY2(updRes.isOk(), qPrintable(updRes.error()));
+        QCOMPARE(tableRepo.getTableById(addTblRes.value()).zone, QStringLiteral("VIP-каминная"));
+    }
+
+    void testReservationEdgeCasesNoShowAndGuestLtvParity() {
+        Database db(QStringLiteral("test_edges_conn"));
+        const QDate refDate(2026, 10, 29);
+        QVERIFY(db.open(QStringLiteral(":memory:"), true, refDate).isOk());
+
+        PricingService::resetRuntimeParameters();
+        ScheduleConfig::resetRuntimeHours();
+
+        SqlTableRepository tableRepo(db);
+        SqlDishRepository dishRepo(db);
+        SqlReservationRepository resRepo(db);
+        SqlWaitlistRepository wlRepo(db);
+        SqlReviewRepository revRepo(db);
+        SqlGuestRepository guestRepo(db);
+        AvailabilityService avail(tableRepo, resRepo);
+        TableRecommender tblRec(avail, revRepo);
+        ReservationService resSvc(tableRepo, dishRepo, resRepo, wlRepo, avail, tblRec, &guestRepo);
+
+        // 1. Проверка LTV гостя: бронь #1001 Алексея Ковалёва (162 BYN онлайн -5% = 153.90 BYN)
+        const GuestProfile alex = guestRepo.findGuestByPhone(QStringLiteral("+375296551234"));
+        QVERIFY(alex.id > 0);
+        const GuestProfile alexById = guestRepo.getGuestById(alex.id);
+        QCOMPARE(alex.totalSpent.minor(), 15390);
+        QCOMPARE(alexById.totalSpent.minor(), 15390);
+
+        // 2. Проверка LTV при минимальном депозите VIP-стола V1 (150 BYN) без предзаказа
+        ReservationInfo vipOnly;
+        vipOnly.guestName = QStringLiteral("Сергей Тестов");
+        vipOnly.guestPhone = QStringLiteral("+375 (29) 777-00-11");
+        vipOnly.visitDate = refDate;
+        vipOnly.startMinutes = 12 * 60;
+        vipOnly.durationMinutes = 90;
+        vipOnly.partySize = 4;
+        vipOnly.tableId = 9; // V1, minDeposit = 150 BYN
+        vipOnly.channel = BookingChannel::Online;
+        const auto vipRes = resSvc.createReservation(vipOnly);
+        QVERIFY2(vipRes.isOk(), qPrintable(vipRes.error()));
+        const GuestProfile sergey = guestRepo.findGuestByPhone(QStringLiteral("+375297770011"));
+        QCOMPARE(sergey.totalSpent.minor(), 15000);
+
+        // 3. Длительность > 300 мин отклоняется чистой ошибкой валидации
+        ReservationInfo tooLong = vipOnly;
+        tooLong.tableId = 2;
+        tooLong.startMinutes = 13 * 60;
+        tooLong.durationMinutes = 360;
+        const auto longRes = resSvc.createReservation(tooLong);
+        QVERIFY(!longRes.isOk());
+        QVERIFY(!resSvc.reschedule(vipRes.value().id, 9, refDate, 12 * 60, 360).isOk());
+
+        // 4. Стоп-листованное блюдо в предзаказе отклоняется
+        QVERIFY(dishRepo.softDeleteDish(3).isOk());
+        ReservationInfo stopDishDraft = vipOnly;
+        stopDishDraft.tableId = 2;
+        stopDishDraft.startMinutes = 13 * 60;
+        stopDishDraft.durationMinutes = 90;
+        stopDishDraft.preorder = {PreorderItem{3, QStringLiteral("Снятое"), Money::fromMajor(20.0), 1}};
+        QVERIFY(!resSvc.createReservation(stopDishDraft).isOk());
+
+        // 5. Неявка (No-show) отменяет бронь и увеличивает счётчик noShowCount у гостя
+        const int noShowBefore = guestRepo.getGuestById(sergey.id).noShowCount;
+        const auto nsRes = resSvc.markNoShow(vipRes.value().id);
+        QVERIFY2(nsRes.isOk(), qPrintable(nsRes.error()));
+        QCOMPARE(resRepo.getReservationById(vipRes.value().id).status, ReservationStatus::Cancelled);
+        QCOMPARE(guestRepo.getGuestById(sergey.id).noShowCount, noShowBefore + 1);
+
+        // 6. Стол с активной бронью #1002 (V1) нельзя удалить; после снятия активных броней стол удаляется,
+        //    а восстановление отменённой брони или перенос на скрытый стол отклоняются
+        QVERIFY(!tableRepo.softDeleteTable(9).isOk());
+        QVERIFY(resSvc.changeStatus(1002, ReservationStatus::Cancelled).isOk());
+        QVERIFY2(tableRepo.softDeleteTable(9).isOk(), "Table 9 should soft-delete after active visits are cancelled");
+        QVERIFY(!resSvc.restoreCancelled(vipRes.value().id, ReservationStatus::Confirmed).isOk());
+        const auto badResched = resSvc.reschedule(1001, 9, refDate, 19 * 60, 120);
+        QVERIFY(!badResched.isOk());
+        QVERIFY2(badResched.error().contains(QStringLiteral("выведен из зала")),
+                 qPrintable(badResched.error()));
+        QVERIFY(!badResched.error().contains(QStringLiteral("вмещает")));
+
+        // 7. Лист ожидания, добавленный на поздний час ночной смены, отклоняется при сужении часов работы
+        ScheduleConfig::setRuntimeHours(10 * 60, 25 * 60);
+        WaitlistInfo lateWl;
+        lateWl.guestName = QStringLiteral("Ночной Гость");
+        lateWl.guestPhone = QStringLiteral("+375291230000");
+        lateWl.visitDate = refDate;
+        lateWl.preferredMinutes = 23 * 60 + 30; // 23:30 валидно для 10:00..01:00 (+1)
+        lateWl.partySize = 2;
+        const auto wlId = wlRepo.addWaitlist(lateWl);
+        QVERIFY(wlId.isOk());
+        ScheduleConfig::resetRuntimeHours(); // сужаем смену до 10:00..23:00
+        QVERIFY(!resSvc.seatFromWaitlist(wlId.value(), 0).isOk());
+
+        // 8. mapDish корректно читает поле course из БД
+        const DishInfo soup = dishRepo.getDishById(4);
+        QCOMPARE(soup.course, Course::Soup);
+
+        // 9. ReservationService всегда фиксирует авторитетную цену блюда из БД (игнорируя поддельный unitPrice=1)
+        const DishInfo steak = dishRepo.getDishById(5);
+        QVERIFY(steak.id == 5 && steak.isActive && steak.price.minor() > 100);
+        ReservationInfo tamperedDraft;
+        tamperedDraft.guestName = QStringLiteral("Тест Цены");
+        tamperedDraft.guestPhone = QStringLiteral("+375291002030");
+        tamperedDraft.visitDate = refDate;
+        tamperedDraft.startMinutes = 14 * 60;
+        tamperedDraft.durationMinutes = 90;
+        tamperedDraft.partySize = 2;
+        tamperedDraft.tableId = 2;
+        tamperedDraft.channel = BookingChannel::WalkIn;
+        tamperedDraft.preorder = {PreorderItem{5, QStringLiteral("Фейк"), Money::fromMinor(1), 2}};
+        const auto authPriceRes = resSvc.createReservation(tamperedDraft);
+        QVERIFY2(authPriceRes.isOk(), qPrintable(authPriceRes.error()));
+        const ReservationInfo storedAuth = resRepo.getReservationById(authPriceRes.value().id);
+        QCOMPARE(storedAuth.preorder.size(), size_t(1));
+        QCOMPARE(storedAuth.preorder.front().unitPrice.minor(), steak.price.minor());
+        QCOMPARE(storedAuth.preorder.front().dishName, steak.name);
+    }
+
+    void testInactiveStaffPinCollisionAndCorruptBackupRollback() {
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+        const QString dbPath = tempDir.filePath(QStringLiteral("olkha_sec.sqlite3"));
+
+        Database db(QStringLiteral("test_sec_conn"));
+        QVERIFY(db.open(dbPath, true, QDate(2026, 10, 29)).isOk());
+
+        SqlStaffRepository staffRepo(db);
+        const StaffUser hst = staffRepo.authenticateByPin(QStringLiteral("1111"));
+        QVERIFY(hst.id > 0);
+        QVERIFY(staffRepo.setStaffActive(hst.id, false).isOk());
+
+        // Нельзя создать нового сотрудника или поменять PIN на PIN неактивного сотрудника ("1111")
+        // и нельзя создать 6-значный PIN, начинающийся с существующего 4-значного PIN ("111199" / "000099")
+        QVERIFY(!staffRepo.addStaff(QStringLiteral("Дубликат"), StaffRole::Hostess, QStringLiteral("1111")).isOk());
+        QVERIFY(!staffRepo.updateStaffPin(1, QStringLiteral("1111")).isOk());
+        QVERIFY(!staffRepo.addStaff(QStringLiteral("Префикс1"), StaffRole::Hostess, QStringLiteral("111199")).isOk());
+        QVERIFY(!staffRepo.addStaff(QStringLiteral("Префикс2"), StaffRole::Hostess, QStringLiteral("000099")).isOk());
+        QVERIFY(!staffRepo.updateStaffPin(hst.id, QStringLiteral("000088")).isOk());
+
+        // Деактивация уже неактивного второго менеджера не должна ложно жаловаться на последнего менеджера
+        const auto mgr2Res = staffRepo.addStaff(QStringLiteral("Второй Менеджер"), StaffRole::Manager, QStringLiteral("5678"));
+        QVERIFY2(mgr2Res.isOk(), qPrintable(mgr2Res.error()));
+        QVERIFY(staffRepo.setStaffActive(mgr2Res.value(), false).isOk());
+        QVERIFY(staffRepo.setStaffActive(mgr2Res.value(), false).isOk());
+        QVERIFY(!staffRepo.setStaffActive(1, false).isOk()); // последний активный менеджер защищён
+
+        // Подкладываем повреждённый (не-SQLite) файл с ВАЛИДНЫМ именем бэкапа (чтобы реально сработал PRAGMA integrity_check!)
+        const QDir bDir(QFileInfo(dbPath).absolutePath() + QStringLiteral("/backups"));
+        QVERIFY(bDir.mkpath(QStringLiteral(".")));
+        const QString corruptName = QStringLiteral("olkha_backup_20261029_000001_000.db");
+        const QString corruptFile = bDir.filePath(corruptName);
+        {
+            QFile f(corruptFile);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("NOT A VALID SQLITE DATABASE AT ALL!");
+        }
+        const auto badRestore = db.restoreFromBackup(corruptName);
+        QVERIFY(!badRestore.isOk());
+        QVERIFY2(badRestore.error().contains(QStringLiteral("повреждён")), qPrintable(badRestore.error()));
+
+        // Живая БД должна остаться полностью рабочей и неповреждённой
+        QVERIFY(db.isOpen());
+        SqlTableRepository tableRepo(db);
+        QCOMPARE(static_cast<int>(tableRepo.getAllTables().size()), 12);
+
+        // Подкладываем валидный SQLite-файл с валидным именем бэкапа, но без таблиц Ольхи
+        const QString wrongSchemaName = QStringLiteral("olkha_backup_20261029_000002_000.db");
+        const QString wrongSchemaFile = bDir.filePath(wrongSchemaName);
+        {
+            QSqlDatabase tmp = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), QStringLiteral("wrong_schema_maker"));
+            tmp.setDatabaseName(wrongSchemaFile);
+            QVERIFY(tmp.open());
+            QSqlQuery q(tmp);
+            QVERIFY(q.exec(QStringLiteral("CREATE TABLE unrelated (id INTEGER PRIMARY KEY);")));
+            tmp.close();
+        }
+        QSqlDatabase::removeDatabase(QStringLiteral("wrong_schema_maker"));
+
+        const auto wrongRestore = db.restoreFromBackup(wrongSchemaName);
+        QVERIFY(!wrongRestore.isOk());
+        QVERIFY2(wrongRestore.error().contains(QStringLiteral("повреждён")), qPrintable(wrongRestore.error()));
+        QCOMPARE(static_cast<int>(tableRepo.getAllTables().size()), 12);
+
+        // Проверка восстановления САМОЙ СТАРОЙ (10-й) копии, когда в backups/ уже >= 10 файлов
+        QFile::remove(corruptFile);
+        QFile::remove(wrongSchemaFile);
+        const auto oldestSnap = db.createBackup(20);
+        QVERIFY2(oldestSnap.isOk(), qPrintable(oldestSnap.error()));
+        const QString oldestName = QFileInfo(oldestSnap.value()).fileName();
+
+        SqlDishRepository dishRepo(db);
+        QVERIFY(dishRepo.softDeleteDish(2).isOk());
+        QCOMPARE(static_cast<int>(dishRepo.getAllDishes(false).size()), 13);
+
+        for (int i = 0; i < 10; ++i) {
+            QTest::qWait(5);
+            QVERIFY(db.createBackup(20).isOk());
+        }
+        const auto restoreOldest = db.restoreFromBackup(oldestName);
+        QVERIFY2(restoreOldest.isOk(), qPrintable(restoreOldest.error()));
+        QCOMPARE(static_cast<int>(dishRepo.getAllDishes(false).size()), 14);
+    }
+};
+
+QTEST_MAIN(TestData)
+#include "tst_data.moc"
