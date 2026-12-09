@@ -1289,6 +1289,11 @@ Rectangle {
                         id: floorPageView
                         objectName: "floorPageView"
                         appController: root.appController
+                        onOpenTableReviewsRequested: function(tblId) {
+                            if (!root.appController) return
+                            reviewsPageView.openFilteredByTable(tblId)
+                            root.appController.currentPage = 5
+                        }
                     }
 
                     BookingPage {
@@ -1297,10 +1302,12 @@ Rectangle {
                     }
 
                     RecommendPage {
+                        objectName: "recommendPageView"
                         appController: root.appController
                     }
 
                     MenuPage {
+                        objectName: "menuPageView"
                         appController: root.appController
                     }
 
@@ -1314,6 +1321,8 @@ Rectangle {
                     }
 
                     ReviewsPage {
+                        id: reviewsPageView
+                        objectName: "reviewsPageView"
                         appController: root.appController
                     }
 

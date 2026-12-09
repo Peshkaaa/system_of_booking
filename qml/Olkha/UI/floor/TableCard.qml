@@ -21,8 +21,9 @@ OCard {
     property var reviewsList: []
     property var activeReservation: ({})
 
-    signal bookOnlineClicked()
+    signal bookOnlineClicked(string prefillName, string prefillPhone, int prefillParty)
     signal seatWalkInClicked()
+    signal reviewsRequested(int tableId)
     signal rescheduleRequested(int reservationId)
     signal commentRequested(int reservationId, string bookingCode, string guestName, string currentComment)
     signal receiptRequested(int reservationId, string bookingCode)
@@ -93,21 +94,64 @@ OCard {
                     elide: Text.ElideRight
                 }
 
-                Row {
+                Rectangle {
+                    id: tableRatingBtn
+                    objectName: "tableRatingReviewsBtn"
                     visible: root.tableRating > 0
-                    spacing: 3
-                    OIcon {
-                        name: "star"
-                        size: 12
-                        iconColor: Theme.accent
-                        anchors.verticalCenter: parent.verticalCenter
+                    radius: 8
+                    color: ratingMouse.containsMouse ? Theme.accentSubtle : "transparent"
+                    border.width: ratingMouse.containsMouse ? 1 : 0
+                    border.color: Qt.alpha(Theme.accent, 0.55)
+                    implicitWidth: ratingRow.implicitWidth + 10
+                    implicitHeight: 22
+
+                    Row {
+                        id: ratingRow
+                        anchors.centerIn: parent
+                        spacing: 3
+                        OIcon {
+                            name: "star"
+                            size: 12
+                            iconColor: Theme.accent
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
+                        Text {
+                            text: root.tableRating.toFixed(2)
+                            color: Theme.accent
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.fontSm
+                            font.weight: Font.Bold
+                        }
                     }
-                    Text {
-                        text: root.tableRating.toFixed(2)
-                        color: Theme.accent
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.fontSm
-                        font.weight: Font.Bold
+
+                    MouseArea {
+                        id: ratingMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            if (root.tableId > 0) root.reviewsRequested(root.tableId)
+                        }
+                    }
+
+                    ToolTip {
+                        parent: tableRatingBtn
+                        visible: ratingMouse.containsMouse
+                        delay: 250
+                        margins: 10
+                        padding: 8
+                        contentItem: Text {
+                            text: "Открыть отзывы об этом столике"
+                            color: Theme.textPrimary
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.fontXs
+                        }
+                        background: Rectangle {
+                            color: Theme.surfaceRaised
+                            border.width: 1
+                            border.color: Theme.borderStrong
+                            radius: Theme.rSm
+                        }
                     }
                 }
             }
@@ -321,6 +365,7 @@ OCard {
                 id: quickNameField
                 Layout.fillWidth: true
                 placeholderText: "Имя гостя (для Walk-in необязательно)"
+                onTextEdited: errorText = ""
             }
 
             RowLayout {
@@ -336,6 +381,7 @@ OCard {
                             var prof = root.appController.lookupGuestProfileByPhone(text)
                             if (prof.found && quickNameField.text.trim().length === 0) {
                                 quickNameField.text = prof.name
+                                quickNameField.errorText = ""
                             }
                         }
                     }
@@ -362,6 +408,7 @@ OCard {
                     text: "Посадить (Walk-in)"
                     onClicked: {
                         if (!root.appController) return
+                        quickNameField.errorText = ""
                         if (root.appController.quickSubmitOnSelectedTable(
                                 "walk_in",
                                 quickNameField.text,
@@ -380,13 +427,16 @@ OCard {
                     compact: true
                     variant: "primary"
                     iconName: "calendar"
-                    text: "Бронь"
+                    text: "Быстрая бронь"
+                    tooltipText: "Забронировать стол сразу по имени (без предзаказа)"
                     onClicked: {
                         if (!root.appController) return
-                        if (quickNameField.text.trim().length === 0 && quickPhoneField.text.trim().length === 0) {
-                            root.bookOnlineClicked()
+                        if (quickNameField.text.trim().length === 0) {
+                            quickNameField.errorText = "Укажите имя гостя для быстрой брони"
+                            quickNameField.forceActiveFocus()
                             return
                         }
+                        quickNameField.errorText = ""
                         if (root.appController.quickSubmitOnSelectedTable(
                                 "online",
                                 quickNameField.text,
@@ -404,16 +454,20 @@ OCard {
             OButton {
                 Layout.fillWidth: true
                 compact: true
-                variant: "ghost"
+                variant: "secondary"
                 iconName: "utensils"
-                text: "Оформить с предзаказом блюд →"
-                onClicked: root.bookOnlineClicked()
+                text: "С предзаказом и поводом →"
+                tooltipText: "Открыть форму с предзаказом блюд, поводом и комментарием"
+                onClicked: {
+                    quickNameField.errorText = ""
+                    root.bookOnlineClicked(quickNameField.text, quickPhoneField.text, quickPartySpin.value)
+                }
             }
         }
     }
 
     // ========================================================================
-    // 3. Паспорт столика: Депозит, удобства и отзывы гостей
+    // 3. Паспорт столика: описание, депозит и удобства
     // ========================================================================
     Text {
         Layout.fillWidth: true
@@ -463,81 +517,5 @@ OCard {
         }
     }
 
-    Text {
-        visible: root.tableId > 0
-        Layout.fillWidth: true
-        Layout.minimumWidth: 0
-        text: "Отзывы о столике (" + root.reviewsList.length + "):"
-        color: Theme.textPrimary
-        font.family: Theme.fontFamily
-        font.pixelSize: Theme.fontXs
-        font.weight: Font.DemiBold
-        elide: Text.ElideRight
-    }
-
-    ListView {
-        Layout.fillWidth: true
-        Layout.fillHeight: true
-        Layout.minimumHeight: 68
-        clip: true
-        spacing: 6
-        model: root.reviewsList
-
-        delegate: Rectangle {
-            width: ListView.view.width
-            implicitHeight: revCol.implicitHeight + Theme.s2 * 2
-            radius: Theme.rSm
-            color: Theme.surfaceRaised
-            border.width: 1
-            border.color: Theme.border
-            clip: true
-
-            ColumnLayout {
-                id: revCol
-                anchors.fill: parent
-                anchors.margins: Theme.s2
-                spacing: 2
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 4
-                    OIcon { name: "star"; size: 10; iconColor: Theme.accent }
-                    Text {
-                        Layout.fillWidth: true
-                        Layout.minimumWidth: 0
-                        text: modelData.rating + "/5 • " + modelData.authorName
-                        color: Theme.accent
-                        font.family: Theme.fontFamily
-                        font.pixelSize: 11
-                        font.weight: Font.Bold
-                        elide: Text.ElideRight
-                    }
-                    Text {
-                        text: modelData.reviewDate
-                        color: Theme.textMuted
-                        font.family: Theme.fontFamily
-                        font.pixelSize: 10
-                    }
-                }
-
-                Text {
-                    Layout.fillWidth: true
-                    text: "«" + modelData.comment + "»"
-                    color: Theme.textPrimary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: 11
-                    wrapMode: Text.WordWrap
-                }
-            }
-        }
-
-        Text {
-            anchors.centerIn: parent
-            visible: root.reviewsList.length === 0
-            text: "Пока нет отзывов об этом столике"
-            color: Theme.textMuted
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontXs
-        }
-    }
+    Item { Layout.fillHeight: true }
 }

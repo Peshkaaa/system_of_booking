@@ -500,6 +500,50 @@ private slots:
         QCOMPARE(vipChip->property("selected").toBool(), false);
         QCOMPARE(controller.guestModel()->rowCount(), controller.guestsTotalCount());
 
+        // 5. Клик по рейтингу столика ☆ 5.00 на 2D-карте переходит в «Отзывы и Аналитика» с фильтром этого столика
+        controller.setCurrentPage(0);
+        controller.setFloorViewMode(0);
+        controller.setSelectedTableId(2);
+        QTest::qWait(50);
+        auto* ratingBtn = findQuickItemByName(window->contentItem(), QStringLiteral("tableRatingReviewsBtn"));
+        QVERIFY2(ratingBtn != nullptr && ratingBtn->isVisible(), "tableRatingReviewsBtn not visible on TableCard");
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, itemCenterInWindow(ratingBtn));
+        QTest::qWait(60);
+        QCOMPARE(controller.currentPage(), 5);
+        auto* tblFilterCombo = findQuickItemByName(window->contentItem(), QStringLiteral("filterTableCombo"));
+        QVERIFY2(tblFilterCombo != nullptr, "filterTableCombo not found in ReviewsPage");
+        QCOMPARE(tblFilterCombo->property("currentValue").toInt(), 2);
+        QVERIFY(controller.reviewModel()->rowCount() >= 1);
+
+        // 6. Переключение вкладок в Рекомендациях (Подбор столика / Гастрономический сомелье)
+        controller.setCurrentPage(2);
+        QTest::qWait(50);
+        auto* tabSommelier = findQuickItemByName(window->contentItem(), QStringLiteral("recTabSommelier"));
+        auto* tabTables = findQuickItemByName(window->contentItem(), QStringLiteral("recTabTables"));
+        QVERIFY(tabSommelier != nullptr && tabTables != nullptr);
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, itemCenterInWindow(tabSommelier));
+        QTest::qWait(40);
+        QCOMPARE(tabSommelier->property("selected").toBool(), true);
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, itemCenterInWindow(tabTables));
+        QTest::qWait(40);
+        QCOMPARE(tabTables->property("selected").toBool(), true);
+
+        // 7. Кнопка «?» на карточке блюда в Меню открывает всплывающее описание блюда
+        controller.setCurrentPage(3);
+        QTest::qWait(60);
+        auto* dishInfoBtn = findQuickItemByName(window->contentItem(), QStringLiteral("dishInfoBtn_1"));
+        QVERIFY2(dishInfoBtn != nullptr, "dishInfoBtn_1 not found in MenuPage");
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, itemCenterInWindow(dishInfoBtn));
+        QTest::qWait(50);
+        auto* dishInfoPopup = window->findChild<QObject*>(QStringLiteral("dishInfoPopup"));
+        QVERIFY2(dishInfoPopup != nullptr, "dishInfoPopup not found in MenuPage");
+        QCOMPARE(dishInfoPopup->property("opened").toBool(), true);
+        controller.lockTerminal();
+        QTest::qWait(40);
+        QCOMPARE(dishInfoPopup->property("opened").toBool(), false);
+        QVERIFY(controller.loginWithPin(QStringLiteral("0000")));
+        QCoreApplication::processEvents();
+
         QVERIFY2(qmlWarnings.isEmpty(),
                  qPrintable(QStringLiteral("QML-предупреждения при интерактивных кликах/драгах:\n") + qmlWarnings.join(QStringLiteral("\n"))));
     }

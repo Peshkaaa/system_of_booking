@@ -22,6 +22,24 @@ Item {
             maxPriceFilter)
     }
 
+    function openDishInfoById(targetDishId) {
+        if (!appController) return
+        var d = appController.getDishDetails(targetDishId)
+        if (!d || !d.id) return
+        var priceStr = Number(d.priceByn || 0).toFixed(2) + " " + curCode
+        dishInfoPopup.openForDish(
+            d.id,
+            d.name || "",
+            d.category || "",
+            priceStr,
+            d.description || "",
+            d.weightGrams || 0,
+            d.calories || 0,
+            d.prepTimeMin || 0,
+            0.0,
+            d.tags || [])
+    }
+
     function tagColor(tagStr) {
         if (tagStr === "хит шефа") return Theme.accent
         if (tagStr === "вегетарианское" || tagStr === "легкое") return Theme.statusFree
@@ -49,20 +67,228 @@ Item {
         id: deleteDishConfirm
     }
 
+    // Всплывающая карточка состава и описания блюда по клику на кнопку «?»
+    Popup {
+        id: dishInfoPopup
+        objectName: "dishInfoPopup"
+        property int infoDishId: 0
+        property string infoName: ""
+        property string infoCategory: ""
+        property string infoPrice: ""
+        property string infoDesc: ""
+        property int infoWeight: 0
+        property int infoCalories: 0
+        property int infoPrepMin: 0
+        property double infoRating: 0.0
+        property var infoTags: []
+
+        function openForDish(dId, dName, dCat, dPrice, dDesc, dWeight, dCal, dPrep, dRating, dTags) {
+            infoDishId = dId
+            infoName = dName
+            infoCategory = dCat
+            infoPrice = dPrice
+            infoDesc = dDesc
+            infoWeight = dWeight
+            infoCalories = dCal
+            infoPrepMin = dPrep
+            infoRating = dRating
+            infoTags = dTags || []
+            open()
+        }
+
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(460, root.width - 40)
+        padding: Theme.s5
+        modal: true
+        focus: true
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+
+        Overlay.modal: Rectangle {
+            color: Theme.isDark ? "#990A0908" : "#66241E18"
+        }
+
+        background: Rectangle {
+            radius: Theme.rXl
+            color: Theme.surface
+            border.width: 1.5
+            border.color: Qt.alpha(Theme.accent, 0.55)
+        }
+
+        contentItem: ColumnLayout {
+            spacing: Theme.s3
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+
+                Rectangle {
+                    radius: 8
+                    color: Theme.accentSubtle
+                    border.width: 1
+                    border.color: Qt.alpha(Theme.accent, 0.45)
+                    implicitWidth: infoCatLbl.implicitWidth + 14
+                    implicitHeight: 22
+
+                    Text {
+                        id: infoCatLbl
+                        anchors.centerIn: parent
+                        text: dishInfoPopup.infoCategory.toUpperCase()
+                        color: Theme.accent
+                        font.family: Theme.fontFamily
+                        font.pixelSize: 10
+                        font.weight: Font.Bold
+                    }
+                }
+
+                Item { Layout.fillWidth: true }
+
+                Text {
+                    text: dishInfoPopup.infoPrice
+                    color: Theme.accent
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontXl
+                    font.weight: Font.Bold
+                }
+
+                OButton {
+                    compact: true
+                    variant: "ghost"
+                    iconName: "close"
+                    onClicked: dishInfoPopup.close()
+                }
+            }
+
+            Text {
+                Layout.fillWidth: true
+                text: dishInfoPopup.infoName
+                color: Theme.textPrimary
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontLg
+                font.weight: Font.Bold
+                wrapMode: Text.WordWrap
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: infoDescText.implicitHeight + 20
+                radius: Theme.rMd
+                color: Theme.surfaceRaised
+                border.width: 1
+                border.color: Theme.borderSubtle
+
+                Text {
+                    id: infoDescText
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: 10
+                    text: dishInfoPopup.infoDesc.length > 0 ? dishInfoPopup.infoDesc : "Описание состава не указано"
+                    color: Theme.textPrimary
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSm
+                    wrapMode: Text.WordWrap
+                }
+            }
+
+            Flow {
+                visible: dishInfoPopup.infoTags.length > 0
+                Layout.fillWidth: true
+                spacing: 6
+
+                Repeater {
+                    model: dishInfoPopup.infoTags
+                    delegate: Rectangle {
+                        radius: 8
+                        color: root.tagBg(modelData)
+                        border.width: 1
+                        border.color: Qt.alpha(root.tagColor(modelData), 0.45)
+                        implicitWidth: popTagTxt.implicitWidth + 12
+                        implicitHeight: 20
+
+                        Text {
+                            id: popTagTxt
+                            anchors.centerIn: parent
+                            text: modelData === "хит шефа" ? "✦ Хит шефа" : modelData
+                            color: root.tagColor(modelData)
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 10
+                            font.weight: Font.Bold
+                        }
+                    }
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+
+                Text {
+                    Layout.fillWidth: true
+                    text: dishInfoPopup.infoWeight + " г  •  " + dishInfoPopup.infoCalories + " ккал  •  ~" + dishInfoPopup.infoPrepMin + " мин"
+                    color: Theme.textSecondary
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSm
+                }
+
+                Row {
+                    visible: dishInfoPopup.infoRating > 0
+                    spacing: 3
+                    OIcon {
+                        name: "star"
+                        size: 13
+                        iconColor: Theme.vipGold
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                    Text {
+                        text: dishInfoPopup.infoRating.toFixed(1)
+                        color: Theme.vipGold
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontSm
+                        font.weight: Font.Bold
+                    }
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.s2
+
+                OButton {
+                    Layout.fillWidth: true
+                    variant: "secondary"
+                    text: "Закрыть"
+                    onClicked: dishInfoPopup.close()
+                }
+
+                OButton {
+                    Layout.fillWidth: true
+                    variant: "primary"
+                    iconName: "plus"
+                    text: "В предзаказ"
+                    onClicked: {
+                        if (root.appController && dishInfoPopup.infoDishId > 0) {
+                            root.appController.addDishByIdToCart(dishInfoPopup.infoDishId, 1)
+                        }
+                        dishInfoPopup.close()
+                    }
+                }
+            }
+        }
+    }
+
     Connections {
         target: root.appController
         function onAuthChanged() {
             if (root.appController && root.appController.isLocked) {
                 dishEditor.close()
                 deleteDishConfirm.close()
+                dishInfoPopup.close()
             }
         }
     }
 
     OCard {
         anchors.fill: parent
-        title: "Авторское меню ресторана «" + (root.appController ? root.appController.restaurantName : "Ольха") + "» (цены в " + root.curCode + ")"
-        subtitle: "Гастрономическая витрина с фильтрацией по курсу, диете и бюджету" + (root.canEditMenu ? " • режим редактирования управляющего" : " • быстрый сбор предзаказа")
 
         // Строка категорий и кнопки добавления блюда
         RowLayout {
@@ -153,7 +379,7 @@ Item {
             Layout.fillHeight: true
             clip: true
             cellWidth: Math.max(280, Math.floor(width / Math.max(1, Math.floor(width / 430))))
-            cellHeight: 146
+            cellHeight: 112
             model: root.appController ? root.appController.dishModel : null
 
             ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
@@ -208,8 +434,8 @@ Item {
                         // Авторский гастрономический медальон блюда (вид подачи сверху)
                         // ====================================================
                         Rectangle {
-                            Layout.preferredWidth: 84
-                            Layout.preferredHeight: 114
+                            Layout.preferredWidth: 78
+                            Layout.preferredHeight: 86
                             Layout.alignment: Qt.AlignVCenter
                             radius: Theme.rMd
                             clip: true
@@ -249,7 +475,12 @@ Item {
                                     var w = width
                                     var h = height
                                     var cx = w * 0.5
-                                    var cy = h * 0.46
+                                    var cy = h * 0.39
+                                    var s = Math.min(1.0, (h - 24) / 68.0)
+                                    ctx.save()
+                                    ctx.translate(cx, cy)
+                                    ctx.scale(s, s)
+                                    ctx.translate(-cx, -cy)
                                     var dark = Theme.isDark
                                     var cat = dishDelegate.dCategory
 
@@ -367,6 +598,7 @@ Item {
                                         ctx.strokeRect(cx - 9, cy - 4, 8, 8)
                                         ctx.strokeRect(cx - 2, cy + 2, 7, 7)
                                     }
+                                    ctx.restore()
                                 }
                             }
 
@@ -424,18 +656,6 @@ Item {
                                 }
                             }
 
-                            Text {
-                                Layout.fillWidth: true
-                                Layout.minimumWidth: 0
-                                text: dishDelegate.dDesc
-                                color: Theme.textSecondary
-                                font.family: Theme.fontFamily
-                                font.pixelSize: Theme.fontXs
-                                maximumLineCount: 2
-                                wrapMode: Text.WordWrap
-                                elide: Text.ElideRight
-                            }
-
                             // Цветные диетические и фирменные бейджи блюда
                             Row {
                                 Layout.fillWidth: true
@@ -475,7 +695,7 @@ Item {
                                 Text {
                                     Layout.fillWidth: true
                                     Layout.minimumWidth: 0
-                                    text: dishDelegate.dWeight + " г • " + dishDelegate.dCalories + " ккал • ~" + dishDelegate.dPrepMin + " мин"
+                                    text: dishDelegate.dWeight + "г • " + dishDelegate.dCalories + " ккал • " + dishDelegate.dPrepMin + "м"
                                     color: Theme.textMuted
                                     font.family: Theme.fontFamily
                                     font.pixelSize: 11
@@ -498,6 +718,25 @@ Item {
                                         font.pixelSize: 11
                                         font.weight: Font.Bold
                                     }
+                                }
+
+                                OButton {
+                                    objectName: "dishInfoBtn_" + dishDelegate.dId
+                                    compact: true
+                                    variant: "secondary"
+                                    iconName: "help"
+                                    tooltipText: "Состав и описание блюда"
+                                    onClicked: dishInfoPopup.openForDish(
+                                        dishDelegate.dId,
+                                        dishDelegate.dName,
+                                        dishDelegate.dCategory,
+                                        dishDelegate.dPriceText,
+                                        dishDelegate.dDesc,
+                                        dishDelegate.dWeight,
+                                        dishDelegate.dCalories,
+                                        dishDelegate.dPrepMin,
+                                        dishDelegate.dRating,
+                                        dishDelegate.dTags)
                                 }
 
                                 OButton {

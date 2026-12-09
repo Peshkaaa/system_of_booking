@@ -5,6 +5,7 @@
 #include <QImage>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
+#include <QQuickItem>
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QSettings>
@@ -116,15 +117,27 @@ int main(int argc, char* argv[]) {
     controller.setCurrentPage(1);
     capture(QStringLiteral("07_booking_crm_dark_wide.png"), 1460, 900);
 
-    // 8. Умные рекомендации
+    // 8. Умные рекомендации (вкладка 0: столы, вкладка 1: сомелье)
     controller.setCurrentPage(2);
     capture(QStringLiteral("08_recommend_dark_wide.png"), 1460, 900);
+    if (auto* recPage = window->findChild<QObject*>(QStringLiteral("recommendPageView"))) {
+        recPage->setProperty("activeTab", 1);
+        capture(QStringLiteral("08b_recommend_sommelier_dark_wide.png"), 1460, 900);
+        recPage->setProperty("activeTab", 0);
+    }
 
-    // 9. Авторское меню (гастрономическая витрина с плавающей корзиной предзаказа)
+    // 9. Авторское меню (гастрономическая витрина с плавающей корзиной предзаказа + поповер «?»)
     controller.addDishByIdToCart(1, 2);
     controller.addDishByIdToCart(5, 1);
     controller.setCurrentPage(3);
     capture(QStringLiteral("09_menu_dark_wide.png"), 1460, 900);
+    if (auto* menuPage = window->findChild<QObject*>(QStringLiteral("menuPageView"))) {
+        QMetaObject::invokeMethod(menuPage, "openDishInfoById", Q_ARG(QVariant, 1));
+        capture(QStringLiteral("09b_menu_dish_info_popup.png"), 1460, 900);
+        if (auto* popupObj = window->findChild<QObject*>(QStringLiteral("dishInfoPopup"))) {
+            QMetaObject::invokeMethod(popupObj, "close");
+        }
+    }
     controller.preorderCartModel()->clear();
 
     // 10. CRM-база гостей и история визитов

@@ -272,6 +272,13 @@ Canvas {
             ctx.moveTo(6, 16); ctx.lineTo(18, 16)
             ctx.moveTo(7, 16); ctx.lineTo(7, 10); ctx.arc(12, 10, 5, Math.PI, 0, false); ctx.lineTo(17, 16)
             ctx.moveTo(10.5, 19); ctx.quadraticCurveTo(12, 20.8, 13.5, 19)
+        } else if (name === "help") {
+            ctx.arc(12, 12, 9, 0, Math.PI * 2)
+            ctx.moveTo(9.4, 9.5)
+            ctx.bezierCurveTo(9.4, 7.6, 10.7, 6.7, 12.1, 6.7)
+            ctx.bezierCurveTo(13.6, 6.7, 14.7, 7.7, 14.7, 9.1)
+            ctx.bezierCurveTo(14.7, 10.6, 12.2, 11.1, 12.1, 13.0)
+            ctx.moveTo(12.1, 16.6); ctx.lineTo(12.15, 16.6)
         } else {
             ctx.arc(12, 12, 6, 0, Math.PI * 2)
         }

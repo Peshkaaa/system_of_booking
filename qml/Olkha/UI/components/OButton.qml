@@ -25,9 +25,38 @@ T.Button {
 
     Behavior on scale { NumberAnimation { duration: 85; easing.type: Easing.OutCubic } }
 
-    ToolTip.visible: control.tooltipText.length > 0 && control.hovered
-    ToolTip.delay: 350
-    ToolTip.text: control.tooltipText
+    TextMetrics {
+        id: tipMetrics
+        font.family: Theme.fontFamily
+        font.pixelSize: Theme.fontXs
+        text: control.tooltipText
+    }
+
+    ToolTip {
+        id: btnTip
+        parent: control
+        visible: control.tooltipText.length > 0 && control.hovered
+        delay: 450
+        timeout: 4500
+        margins: 10
+        padding: 8
+        implicitWidth: Math.min(tipMetrics.advanceWidth + leftPadding + rightPadding + 6, 250)
+
+        contentItem: Text {
+            text: control.tooltipText
+            color: Theme.textPrimary
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontXs
+            wrapMode: Text.WordWrap
+        }
+
+        background: Rectangle {
+            color: Theme.surfaceRaised
+            border.width: 1
+            border.color: Theme.borderStrong
+            radius: Theme.rSm
+        }
+    }
 
     readonly property color baseBg: {
         if (!control.enabled) return Theme.statusMutedBg

@@ -11,6 +11,7 @@ Item {
     property bool drawerOpen: false
     property bool bookingDrawerOpen: false
     property int feedTab: 0 // 0 = Визиты дня, 1 = Ожидание
+    signal openTableReviewsRequested(int tableId)
 
     readonly property bool liveFeedOpen: appController ? appController.floorLiveFeedOpen : false
     readonly property int resCount: appController ? appController.dayActiveReservationsCount : 0
@@ -30,12 +31,24 @@ Item {
     }
 
     function openBookingDrawer(channelMode) {
+        openBookingDrawerPrefilled(channelMode, "", "", 0)
+    }
+
+    function openBookingDrawerPrefilled(channelMode, prefillName, prefillPhone, prefillParty) {
         if (!root.appController || root.appController.selectedTableId <= 0) return
         drawerChannel = channelMode || "online"
         if (root.appController.preorderCartModel) {
             root.appController.preorderCartModel.isOnline = (drawerChannel === "online")
         }
-        drawerPartySpin.value = Math.min(2, Math.max(1, root.appController.selectedTableCapacity))
+        var maxCap = Math.max(1, root.appController.selectedTableCapacity)
+        var targetParty = (prefillParty !== undefined && prefillParty > 0) ? prefillParty : Math.min(2, maxCap)
+        drawerPartySpin.value = Math.min(maxCap, Math.max(1, targetParty))
+        if (prefillName !== undefined && String(prefillName).trim().length > 0) {
+            drawerGuestName.text = String(prefillName).trim()
+        }
+        if (prefillPhone !== undefined && String(prefillPhone).trim().length > 0) {
+            drawerGuestPhone.text = String(prefillPhone).trim()
+        }
         drawerDishSearch.text = ""
         drawerDishOptions = root.appController.allDishOptions()
         bookingDrawerOpen = true
@@ -487,8 +500,13 @@ Item {
             reviewsList: root.appController ? root.appController.selectedTableReviews : []
             activeReservation: root.appController ? root.appController.selectedTableActiveReservation : ({})
 
-            onBookOnlineClicked: root.openBookingDrawer("online")
+            onBookOnlineClicked: function(pName, pPhone, pParty) {
+                root.openBookingDrawerPrefilled("online", pName, pPhone, pParty)
+            }
             onSeatWalkInClicked: root.openBookingDrawer("walk_in")
+            onReviewsRequested: function(tblId) {
+                root.openTableReviewsRequested(tblId)
+            }
             onRescheduleRequested: function(resId) {
                 floorRescheduleDialog.openForReservation(resId)
             }
@@ -892,13 +910,17 @@ Item {
             reviewsList: root.appController ? root.appController.selectedTableReviews : []
             activeReservation: root.appController ? root.appController.selectedTableActiveReservation : ({})
 
-            onBookOnlineClicked: {
+            onBookOnlineClicked: function(pName, pPhone, pParty) {
                 root.drawerOpen = false
-                root.openBookingDrawer("online")
+                root.openBookingDrawerPrefilled("online", pName, pPhone, pParty)
             }
             onSeatWalkInClicked: {
                 root.drawerOpen = false
                 root.openBookingDrawer("walk_in")
+            }
+            onReviewsRequested: function(tblId) {
+                root.drawerOpen = false
+                root.openTableReviewsRequested(tblId)
             }
             onRescheduleRequested: function(resId) {
                 root.drawerOpen = false
