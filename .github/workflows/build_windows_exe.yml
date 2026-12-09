@@ -1,0 +1,62 @@
+name: Build & Test Olkha Booking (Qt 6.8 + QML + SQLite)
+
+on:
+  push:
+    branches: [ "**" ]
+  pull_request:
+    branches: [ "**" ]
+  workflow_dispatch:
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Qt 6.8
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          host: 'windows'
+          target: 'desktop'
+          arch: 'win64_msvc2022_64'
+          modules: 'qtshadertools qtimageformats'
+
+      - name: Configure, Build & Run CTest
+        shell: pwsh
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          cmake --build build --config Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          ctest --test-dir build -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Deploy Portable Windows Distribution
+        shell: pwsh
+        run: |
+          $outDir = "$env:GITHUB_WORKSPACE/release_dist"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          New-Item -ItemType Directory -Force -Path "$outDir/data" | Out-Null
+
+          $exeItem = Get-ChildItem -Path "$env:GITHUB_WORKSPACE/build" -Filter "OlkhaBooking.exe" -Recurse | Select-Object -First 1
+          if (-not $exeItem) {
+            Write-Error "OlkhaBooking.exe не найден после сборки!"
+            exit 1
+          }
+          Copy-Item -Path $exeItem.FullName -Destination $outDir
+
+          windeployqt --release --no-translations --qmldir "$env:GITHUB_WORKSPACE/qml" "$outDir/OlkhaBooking.exe"
+
+      - name: Upload Windows Portable Release
+        uses: actions/upload-artifact@v4
+        with:
+          name: OlkhaBooking_Windows_x64
+          path: release_dist
