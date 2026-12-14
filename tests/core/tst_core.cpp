@@ -1,4 +1,5 @@
 #include "core/domain/Entities.hpp"
+#include "core/domain/QrCode.hpp"
 #include "core/services/AnalyticsService.hpp"
 #include "core/services/DaySchedule.hpp"
 #include "core/services/PricingService.hpp"
@@ -428,6 +429,320 @@ private slots:
                 QVERIFY2(d.id != 4, "Spicy drink leaked when avoidSpicy=true!");
             }
         }
+    }
+
+    void testQrCodeIso18004Encoding() {
+        // Независимая GF(256) арифметика по полиному 0x11D для проверки синдромов Рида–Соломона
+        auto gfMul = [](uint8_t a, uint8_t b) -> uint8_t {
+            uint8_t res = 0U;
+            for (int i = 0; i < 8; ++i) {
+                if ((b & 1U) != 0U) res ^= a;
+                const bool hi = (a & 0x80U) != 0U;
+                a = static_cast<uint8_t>(a << 1U);
+                if (hi) a ^= 0x1DU;
+                b = static_cast<uint8_t>(b >> 1U);
+            }
+            return res;
+        };
+
+        struct VerSpec {
+            int totalCw;
+            int ecPerBlock;
+            int g1Blocks;
+            int g1Data;
+            int g2Blocks;
+            int g2Data;
+            int remBits;
+        };
+        const std::array<VerSpec, 10> specs = {{
+            {  26, 10, 1, 16, 0,  0, 0 },
+            {  44, 16, 1, 28, 0,  0, 7 },
+            {  70, 26, 1, 44, 0,  0, 7 },
+            { 100, 18, 2, 32, 0,  0, 7 },
+            { 134, 24, 2, 43, 0,  0, 7 },
+            { 172, 16, 4, 27, 0,  0, 7 },
+            { 196, 18, 4, 31, 0,  0, 0 },
+            { 242, 22, 2, 38, 2, 39, 0 },
+            { 292, 22, 3, 36, 2, 37, 0 },
+            { 346, 26, 4, 43, 1, 44, 0 }
+        }};
+
+        auto verifyAndDecode = [&](const QString& input, int expectedVersion) {
+            const QrMatrix qr = QrCode::encodeText(input);
+            QVERIFY2(qr.isValid(), qPrintable(QString("QR encode failed for len=%1").arg(input.toUtf8().size())));
+            QCOMPARE(qr.version, expectedVersion);
+            const int n = 17 + 4 * expectedVersion;
+            QCOMPARE(qr.size, n);
+            QCOMPARE(static_cast<int>(qr.modules.size()), n * n);
+
+            // 1. Проверка 3 Finder Patterns (7×7) и белых сепараторов (1 модуль)
+            const std::array<std::pair<int, int>, 3> finders = {{{0, 0}, {0, n - 7}, {n - 7, 0}}};
+            for (const auto& [fr, fc] : finders) {
+                for (int dr = -1; dr <= 7; ++dr) {
+                    for (int dc = -1; dc <= 7; ++dc) {
+                        const int r = fr + dr;
+                        const int c = fc + dc;
+                        if (r < 0 || r >= n || c < 0 || c >= n) continue;
+                        const int dist = std::max(std::abs(dr - 3), std::abs(dc - 3));
+                        const bool expectedDark = (dist != 2 && dist != 4);
+                        QCOMPARE(qr.module(r, c), expectedDark);
+                    }
+                }
+            }
+
+            // 2. Проверка Timing Patterns (строка 6 и столбец 6 между сепараторами)
+            for (int i = 8; i <= n - 9; ++i) {
+                QCOMPARE(qr.module(6, i), (i % 2) == 0);
+                QCOMPARE(qr.module(i, 6), (i % 2) == 0);
+            }
+
+            // 3. Проверка Dark Module (4*version + 9, 8)
+            QCOMPARE(qr.module(4 * expectedVersion + 9, 8), true);
+
+            // 4. Проверка Alignment Patterns для V2+
+            const auto centers = QrCode::alignmentPatternCenters(expectedVersion);
+            if (expectedVersion == 1) {
+                QVERIFY(centers.empty());
+            } else {
+                QVERIFY(centers.size() >= 2U);
+                for (size_t i = 0; i < centers.size(); ++i) {
+                    for (size_t j = 0; j < centers.size(); ++j) {
+                        const bool isCorner =
+                            (i == 0U && j == 0U) ||
+                            (i == 0U && j + 1U == centers.size()) ||
+                            (i + 1U == centers.size() && j == 0U);
+                        if (isCorner) continue;
+                        for (int dr = -2; dr <= 2; ++dr) {
+                            for (int dc = -2; dc <= 2; ++dc) {
+                                const int dist = std::max(std::abs(dr), std::abs(dc));
+                                QCOMPARE(qr.module(centers[i] + dr, centers[j] + dc), dist != 1);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 5. Проверка Version Information Golay(18,6) для V7..V10
+            if (expectedVersion >= 7) {
+                uint32_t verCopyBL = 0U;
+                uint32_t verCopyTR = 0U;
+                for (int i = 0; i < 18; ++i) {
+                    const int a = n - 11 + (i % 3);
+                    const int b = i / 3;
+                    if (qr.module(a, b)) verCopyBL |= (1U << i);
+                    if (qr.module(b, a)) verCopyTR |= (1U << i);
+                }
+                QCOMPARE(verCopyBL, verCopyTR);
+                QCOMPARE(static_cast<int>(verCopyBL >> 12U), expectedVersion);
+                uint32_t vRem = verCopyBL;
+                for (int bit = 17; bit >= 12; --bit) {
+                    if ((vRem & (1U << bit)) != 0U) vRem ^= (0x1F25U << (bit - 12));
+                }
+                QCOMPARE(vRem, 0U);
+            }
+
+            // 6. Чтение и верификация обеих копий Format Information (BCH(15,5), XOR 0x5412, ECC Level M)
+            uint16_t fmt1 = 0U;
+            for (int c = 0; c <= 5; ++c) {
+                if (qr.module(8, c)) fmt1 |= static_cast<uint16_t>(1U << (14 - c));
+            }
+            if (qr.module(8, 7)) fmt1 |= static_cast<uint16_t>(1U << 8);
+            if (qr.module(8, 8)) fmt1 |= static_cast<uint16_t>(1U << 7);
+            if (qr.module(7, 8)) fmt1 |= static_cast<uint16_t>(1U << 6);
+            for (int r = 0; r <= 5; ++r) {
+                if (qr.module(r, 8)) fmt1 |= static_cast<uint16_t>(1U << r);
+            }
+
+            uint16_t fmt2 = 0U;
+            for (int k = 0; k < 7; ++k) {
+                if (qr.module(n - 1 - k, 8)) fmt2 |= static_cast<uint16_t>(1U << (14 - k));
+            }
+            for (int k = 0; k < 8; ++k) {
+                if (qr.module(8, n - 8 + k)) fmt2 |= static_cast<uint16_t>(1U << (7 - k));
+            }
+            QCOMPARE(fmt1, fmt2);
+
+            const uint16_t unmaskedFmt = static_cast<uint16_t>(fmt1 ^ 0x5412U);
+            uint32_t fRem = unmaskedFmt;
+            for (int bit = 14; bit >= 10; --bit) {
+                if ((fRem & (1U << bit)) != 0U) fRem ^= (0x537U << (bit - 10));
+            }
+            QCOMPARE(fRem, 0U); // Валидный BCH(15,5) код
+
+            const int ecLevelBits = (unmaskedFmt >> 13U) & 0x3;
+            const int decodedMask = (unmaskedFmt >> 10U) & 0x7;
+            QCOMPARE(ecLevelBits, 0); // ECC Level M = 00
+            QCOMPARE(decodedMask, qr.maskPattern);
+
+            // 7. Полное независимое декодирование матрицы: снятие маски, RS-синдромы == 0, UTF-8 payload
+            std::vector<uint8_t> isFunc(static_cast<size_t>(n * n), 0U);
+            auto markFunc = [&](int r, int c) {
+                if (r >= 0 && r < n && c >= 0 && c < n) isFunc[static_cast<size_t>(r * n + c)] = 1U;
+            };
+            for (int i = 0; i < n; ++i) {
+                markFunc(6, i);
+                markFunc(i, 6);
+            }
+            for (const auto& [fr, fc] : finders) {
+                for (int dr = -1; dr <= 7; ++dr) {
+                    for (int dc = -1; dc <= 7; ++dc) {
+                        markFunc(fr + dr, fc + dc);
+                    }
+                }
+            }
+            for (size_t i = 0; i < centers.size(); ++i) {
+                for (size_t j = 0; j < centers.size(); ++j) {
+                    const bool isCorner =
+                        (i == 0U && j == 0U) ||
+                        (i == 0U && j + 1U == centers.size()) ||
+                        (i + 1U == centers.size() && j == 0U);
+                    if (isCorner) continue;
+                    for (int dr = -2; dr <= 2; ++dr) {
+                        for (int dc = -2; dc <= 2; ++dc) {
+                            markFunc(centers[i] + dr, centers[j] + dc);
+                        }
+                    }
+                }
+            }
+            for (int i = 0; i <= 8; ++i) {
+                markFunc(8, i);
+                markFunc(i, 8);
+            }
+            for (int k = 0; k < 8; ++k) {
+                markFunc(8, n - 8 + k);
+                markFunc(n - 1 - k, 8);
+            }
+            if (expectedVersion >= 7) {
+                for (int i = 0; i < 18; ++i) {
+                    const int a = n - 11 + (i % 3);
+                    const int b = i / 3;
+                    markFunc(a, b);
+                    markFunc(b, a);
+                }
+            }
+
+            std::vector<uint8_t> rawBits;
+            bool upward = true;
+            for (int right = n - 1; right >= 1; right -= 2) {
+                if (right == 6) right = 5;
+                for (int step = 0; step < n; ++step) {
+                    const int r = upward ? (n - 1 - step) : step;
+                    for (int dx = 0; dx < 2; ++dx) {
+                        const int c = right - dx;
+                        if (isFunc[static_cast<size_t>(r * n + c)] != 0U) continue;
+                        uint8_t bit = qr.module(r, c) ? 1U : 0U;
+                        if (QrCode::applyMaskCondition(decodedMask, r, c)) {
+                            bit ^= 1U;
+                        }
+                        rawBits.push_back(bit);
+                    }
+                }
+                upward = !upward;
+            }
+
+            const VerSpec& sp = specs[static_cast<size_t>(expectedVersion - 1)];
+            QCOMPARE(static_cast<int>(rawBits.size()), sp.totalCw * 8 + sp.remBits);
+            for (int i = sp.totalCw * 8; i < static_cast<int>(rawBits.size()); ++i) {
+                QCOMPARE(rawBits[static_cast<size_t>(i)], static_cast<uint8_t>(0U));
+            }
+
+            std::vector<uint8_t> codewords(static_cast<size_t>(sp.totalCw), 0U);
+            for (int i = 0; i < sp.totalCw; ++i) {
+                uint8_t b = 0U;
+                for (int k = 0; k < 8; ++k) {
+                    b = static_cast<uint8_t>((b << 1U) | rawBits[static_cast<size_t>(i * 8 + k)]);
+                }
+                codewords[static_cast<size_t>(i)] = b;
+            }
+
+            // Деинтерливинг блоков данных и EC-блоков
+            const int numBlocks = sp.g1Blocks + sp.g2Blocks;
+            std::vector<std::vector<uint8_t>> dBlocks(static_cast<size_t>(numBlocks));
+            std::vector<std::vector<uint8_t>> eBlocks(static_cast<size_t>(numBlocks));
+            for (int b = 0; b < numBlocks; ++b) {
+                dBlocks[static_cast<size_t>(b)].resize(static_cast<size_t>(b < sp.g1Blocks ? sp.g1Data : sp.g2Data));
+                eBlocks[static_cast<size_t>(b)].resize(static_cast<size_t>(sp.ecPerBlock));
+            }
+
+            size_t pos = 0U;
+            const int maxD = (sp.g2Blocks > 0) ? sp.g2Data : sp.g1Data;
+            for (int i = 0; i < maxD; ++i) {
+                for (int b = 0; b < numBlocks; ++b) {
+                    if (i < static_cast<int>(dBlocks[static_cast<size_t>(b)].size())) {
+                        dBlocks[static_cast<size_t>(b)][static_cast<size_t>(i)] = codewords[pos++];
+                    }
+                }
+            }
+            for (int i = 0; i < sp.ecPerBlock; ++i) {
+                for (int b = 0; b < numBlocks; ++b) {
+                    eBlocks[static_cast<size_t>(b)][static_cast<size_t>(i)] = codewords[pos++];
+                }
+            }
+            QCOMPARE(static_cast<int>(pos), sp.totalCw);
+
+            // Проверка синдромов Рида–Соломона S_j = C(alpha^j) == 0 для каждого блока и каждого корня
+            for (int b = 0; b < numBlocks; ++b) {
+                std::vector<uint8_t> cwBlock = dBlocks[static_cast<size_t>(b)];
+                cwBlock.insert(cwBlock.end(),
+                               eBlocks[static_cast<size_t>(b)].begin(),
+                               eBlocks[static_cast<size_t>(b)].end());
+                uint8_t root = 1U;
+                for (int j = 0; j < sp.ecPerBlock; ++j) {
+                    uint8_t eval = 0U;
+                    for (const uint8_t coeff : cwBlock) {
+                        eval = static_cast<uint8_t>(gfMul(eval, root) ^ coeff);
+                    }
+                    QCOMPARE(eval, static_cast<uint8_t>(0U));
+                    root = gfMul(root, 2U);
+                }
+            }
+
+            // Восстановление полезного потока байт (mode 0100 + length + UTF-8 + pad bytes)
+            std::vector<uint8_t> dataBits;
+            for (const auto& db : dBlocks) {
+                for (const uint8_t byte : db) {
+                    for (int k = 7; k >= 0; --k) {
+                        dataBits.push_back(static_cast<uint8_t>((byte >> k) & 1U));
+                    }
+                }
+            }
+
+            auto readBits = [&](size_t& bitPos, int count) -> uint32_t {
+                uint32_t v = 0U;
+                for (int i = 0; i < count; ++i) {
+                    v = (v << 1U) | dataBits[bitPos++];
+                }
+                return v;
+            };
+
+            size_t bp = 0U;
+            QCOMPARE(readBits(bp, 4), 0b0100U); // Byte mode
+            const int lenBits = (expectedVersion <= 9) ? 8 : 16;
+            const uint32_t decodedLen = readBits(bp, lenBits);
+            QByteArray decodedBytes;
+            decodedBytes.reserve(static_cast<qsizetype>(decodedLen));
+            for (uint32_t i = 0; i < decodedLen; ++i) {
+                decodedBytes.append(static_cast<char>(readBits(bp, 8)));
+            }
+            QCOMPARE(QString::fromUtf8(decodedBytes), input);
+        };
+
+        // Проверка эталонного формата ISO 18004 Annex C.1: Level M, Mask 5 -> 0x40CE (100000011001110)
+        QCOMPARE(QrCode::encodeFormatBitsM(5), static_cast<uint16_t>(0x40CEU));
+        QCOMPARE(QrCode::encodeVersionBits(7), static_cast<uint32_t>(0x07C94U));
+
+        // Тест версий V1, V2, V3, V4, V6, V7 (кириллица UTF-8 + Golay version info), V8 (2 группы блоков), V10 (16-бит длина)
+        verifyAndDecode(QStringLiteral("OLKHA"), 1);
+        verifyAndDecode(QStringLiteral("OLKHA|BK-1001|2026-10-29"), 2);
+        verifyAndDecode(QStringLiteral("OLKHA|BK-1002|2026-10-29|18:00|V1|5"), 3);
+        verifyAndDecode(QStringLiteral("OLKHA|BK-1002|2026-10-29|18:00|V1|307.80 BYN"), 4);
+        verifyAndDecode(QString(95, QLatin1Char('M')), 6);
+        verifyAndDecode(QStringLiteral("Ольха • Минск | Бронь BK-1002 | Стол V1 | Гость: Екатерина Новикова"), 7);
+        verifyAndDecode(QString(135, QLatin1Char('B')), 8);
+        verifyAndDecode(QString(213, QLatin1Char('Z')), 10);
+
+        // Защита от переполнения сверх ёмкости V10-M (213 байт)
+        QVERIFY(!QrCode::encodeText(QString(214, QLatin1Char('X'))).isValid());
     }
 };
 

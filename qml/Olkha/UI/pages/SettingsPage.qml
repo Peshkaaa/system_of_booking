@@ -420,7 +420,7 @@ Item {
 
                                 Text {
                                     Layout.fillWidth: true
-                                    text: root.appController ? root.appController.dbFilePath : ""
+                                    text: root.appController ? root.appController.dbDisplayPath : ""
                                     color: Theme.textSecondary
                                     font.family: Theme.fontFamily
                                     font.pixelSize: 11

@@ -37,7 +37,8 @@ int main(int argc, char* argv[]) {
     QDir().mkpath(outDir);
 
     QTemporaryDir tempDbDir;
-    const QString dbPath = tempDbDir.filePath(QStringLiteral("olkha_snapshot.sqlite3"));
+    QDir(tempDbDir.path()).mkpath(QStringLiteral("OlkhaBooking/data"));
+    const QString dbPath = tempDbDir.filePath(QStringLiteral("OlkhaBooking/data/olkha.db"));
 
     Olkha::Database db(QStringLiteral("snapshot_conn"));
     auto res = db.open(dbPath, true, QDate(2026, 10, 29));

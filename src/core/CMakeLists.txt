@@ -4,6 +4,8 @@ add_library(olkha_core STATIC
     domain/TimeRange.hpp
     domain/Enums.hpp
     domain/Entities.hpp
+    domain/QrCode.hpp
+    domain/QrCode.cpp
     ports/IRepositories.hpp
     services/DaySchedule.hpp
     services/DaySchedule.cpp

@@ -1,4 +1,7 @@
 #include "AppController.hpp"
+#include "core/domain/QrCode.hpp"
+#include <QCoreApplication>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QSettings>
@@ -114,6 +117,24 @@ void AppController::logAudit(const QString& action,
                              const QString& details) {
     auditRepo_.appendLog(currentStaff_.name, currentStaff_.role, action, entityType, entityId, details);
     auditModel_.setEntries(auditRepo_.getRecentLogs(250));
+}
+
+QString AppController::dbDisplayPath() const {
+    const QString rawPath = db_.filePath().trimmed();
+    if (rawPath.isEmpty() || rawPath == QStringLiteral(":memory:")) {
+        return QStringLiteral(":memory: (временная БД в ОЗУ)");
+    }
+
+    const QString normDb = QDir::cleanPath(QDir::fromNativeSeparators(rawPath));
+    const QString portableAppDb = QDir::cleanPath(
+        QDir::fromNativeSeparators(QCoreApplication::applicationDirPath() + QStringLiteral("/data/olkha.db")));
+
+    if (normDb.compare(portableAppDb, Qt::CaseInsensitive) == 0 ||
+        normDb.endsWith(QStringLiteral("/OlkhaBooking/data/olkha.db"), Qt::CaseInsensitive)) {
+        return QStringLiteral("data/olkha.db (портативный режим)");
+    }
+
+    return QDir::toNativeSeparators(normDb);
 }
 
 // ============================================================================
@@ -1383,13 +1404,44 @@ QVariantMap AppController::getReservationDetails(int reservationId) const {
     m[QStringLiteral("items")] = itemsList;
     m[QStringLiteral("restaurantName")] = restaurantSettings_.restaurantName;
     m[QStringLiteral("restaurantSubtitle")] = restaurantSettings_.restaurantSubtitle;
-    m[QStringLiteral("qrPayload")] = QString("OLKHA|%1|%2|%3|%4|%5")
+    const QString qrPayload = QString("OLKHA|%1|%2|%3|%4|%5")
         .arg(r.bookingCode,
              r.visitDate.toString("yyyy-MM-dd"),
              r.startTimeString(),
              r.tableCode.isEmpty() ? t.code : r.tableCode,
              factTotal.format());
+    m[QStringLiteral("qrPayload")] = qrPayload;
+
+    const QrMatrix qr = QrCode::encodeText(qrPayload);
+    QVariantList qrModules;
+    if (qr.isValid()) {
+        qrModules.reserve(static_cast<qsizetype>(qr.modules.size()));
+        for (const uint8_t mod : qr.modules) {
+            qrModules.push_back(static_cast<int>(mod));
+        }
+    }
+    m[QStringLiteral("qrVersion")] = qr.version;
+    m[QStringLiteral("qrSize")] = qr.size;
+    m[QStringLiteral("qrModules")] = qrModules;
     return m;
+}
+
+QVariantMap AppController::encodeQrCode(const QString& text) const {
+    const QrMatrix qr = QrCode::encodeText(text);
+    QVariantList modules;
+    if (qr.isValid()) {
+        modules.reserve(static_cast<qsizetype>(qr.modules.size()));
+        for (const uint8_t mod : qr.modules) {
+            modules.push_back(static_cast<int>(mod));
+        }
+    }
+    QVariantMap out;
+    out[QStringLiteral("valid")] = qr.isValid();
+    out[QStringLiteral("version")] = qr.version;
+    out[QStringLiteral("size")] = qr.size;
+    out[QStringLiteral("mask")] = qr.maskPattern;
+    out[QStringLiteral("modules")] = modules;
+    return out;
 }
 
 QString AppController::formatReceiptText(int reservationId) const {

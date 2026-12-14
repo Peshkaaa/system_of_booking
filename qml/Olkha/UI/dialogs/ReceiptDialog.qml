@@ -72,8 +72,8 @@ Popup {
     anchors.centerIn: Overlay.overlay
     width: Math.min(sourceMode === "reservation" && activeFormat === "visual" ? 540 : 630,
                     Overlay.overlay ? Math.max(320, Overlay.overlay.width - 32) : 630)
-    height: Math.min(sourceMode === "reservation" && activeFormat === "visual" ? 600 : 510,
-                     Overlay.overlay ? Math.max(360, Overlay.overlay.height - 32) : 600)
+    height: Math.min(sourceMode === "reservation" && activeFormat === "visual" ? 636 : 510,
+                     Overlay.overlay ? Math.max(360, Overlay.overlay.height - 32) : 636)
     modal: true
     focus: true
     padding: Theme.s4
@@ -413,64 +413,82 @@ Popup {
 
                         Rectangle { Layout.fillWidth: true; height: 1; color: "#DED5C7" }
 
-                        // Векторный детерминированный QR-код бронирования для терминала хостес
+                        // Настоящий сканируемый QR-код ISO/IEC 18004 (Byte UTF-8, ECC Level M, quiet zone = 4)
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: 14
 
-                            Canvas {
-                                id: qrCanvas
-                                Layout.preferredWidth: 88
-                                Layout.preferredHeight: 88
-                                renderStrategy: Canvas.Cooperative
+                            Rectangle {
+                                Layout.preferredWidth: 126
+                                Layout.preferredHeight: 126
+                                color: "#FFFFFF"
+                                border.width: 1
+                                border.color: "#E4DCCF"
+                                radius: 3
 
-                                readonly property string payload: root.resDetails.qrPayload || "OLKHA|DEMO"
-                                onPayloadChanged: requestPaint()
+                                Canvas {
+                                    id: qrCanvas
+                                    anchors.fill: parent
+                                    anchors.margins: 1
+                                    renderStrategy: Canvas.Cooperative
+                                    antialiasing: false
 
-                                onPaint: {
-                                    var ctx = getContext("2d")
-                                    ctx.reset()
-                                    var n = 21
-                                    var cell = width / n
-                                    ctx.fillStyle = "#FFFFFF"
-                                    ctx.fillRect(0, 0, width, height)
-                                    ctx.fillStyle = "#1B1815"
+                                    readonly property int qrSize: root.resDetails.qrSize || 0
+                                    readonly property var qrModules: root.resDetails.qrModules || []
+                                    readonly property string payload: root.resDetails.qrPayload || "OLKHA|DEMO"
+                                    onPayloadChanged: requestPaint()
+                                    onQrSizeChanged: requestPaint()
+                                    onQrModulesChanged: requestPaint()
 
-                                    function isFinder(r, c, fr, fc) {
-                                        var dr = r - fr
-                                        var dc = c - fc
-                                        if (dr < 0 || dr > 6 || dc < 0 || dc > 6) return -1
-                                        if (dr === 0 || dr === 6 || dc === 0 || dc === 6) return 1
-                                        if (dr >= 2 && dr <= 4 && dc >= 2 && dc <= 4) return 1
-                                        return 0
-                                    }
+                                    onPaint: {
+                                        var ctx = getContext("2d")
+                                        ctx.reset()
+                                        ctx.fillStyle = "#FFFFFF"
+                                        ctx.fillRect(0, 0, width, height)
 
-                                    // Хеширование строки брони для уникального рисунка модулей
-                                    var str = payload
-                                    var seed = 2166136261
-                                    for (var si = 0; si < str.length; ++si) {
-                                        seed ^= str.charCodeAt(si)
-                                        seed = Math.imul(seed, 16777619) >>> 0
-                                    }
-
-                                    for (var r = 0; r < n; ++r) {
-                                        for (var c = 0; c < n; ++c) {
-                                            var f1 = isFinder(r, c, 0, 0)
-                                            var f2 = isFinder(r, c, 0, n - 7)
-                                            var f3 = isFinder(r, c, n - 7, 0)
-                                            var bit = 0
-                                            if (f1 >= 0) bit = f1
-                                            else if (f2 >= 0) bit = f2
-                                            else if (f3 >= 0) bit = f3
-                                            else if ((r === 7 && (c < 8 || c >= n - 8)) || (c === 7 && (r < 8 || r >= n - 8))) bit = 0
-                                            else if (r === 6 || c === 6) bit = ((r + c) % 2 === 0) ? 1 : 0
-                                            else {
-                                                var h = (seed ^ Math.imul(r * 31 + c * 17 + 13, 2654435761)) >>> 0
-                                                bit = ((h >>> ((r + c) % 16)) & 1)
+                                        var n = qrSize
+                                        var mods = qrModules
+                                        if ((!n || !mods || mods.length !== n * n) && root.appController) {
+                                            var encoded = root.appController.encodeQrCode(payload)
+                                            if (encoded && encoded.valid) {
+                                                n = encoded.size
+                                                mods = encoded.modules
                                             }
+                                        }
+                                        if (!n || !mods || mods.length !== n * n) return
 
-                                            if (bit === 1) {
-                                                ctx.fillRect(Math.floor(c * cell), Math.floor(r * cell), Math.ceil(cell), Math.ceil(cell))
+                                        var quiet = 4
+                                        var totalModules = n + quiet * 2
+                                        var minDim = Math.min(width, height)
+                                        var intCell = Math.floor(minDim / totalModules)
+
+                                        ctx.fillStyle = "#1B1815"
+                                        if (intCell >= 2) {
+                                            var drawSide = totalModules * intCell
+                                            var ox = Math.floor((width - drawSide) * 0.5)
+                                            var oy = Math.floor((height - drawSide) * 0.5)
+                                            for (var r = 0; r < n; ++r) {
+                                                var y = oy + (r + quiet) * intCell
+                                                for (var c = 0; c < n; ++c) {
+                                                    if (mods[r * n + c]) {
+                                                        ctx.fillRect(ox + (c + quiet) * intCell, y, intCell, intCell)
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            var cell = minDim / totalModules
+                                            var fx = (width - totalModules * cell) * 0.5
+                                            var fy = (height - totalModules * cell) * 0.5
+                                            for (var rr = 0; rr < n; ++rr) {
+                                                var y0 = Math.floor(fy + (rr + quiet) * cell)
+                                                var y1 = Math.ceil(fy + (rr + quiet + 1) * cell)
+                                                for (var cc = 0; cc < n; ++cc) {
+                                                    if (mods[rr * n + cc]) {
+                                                        var x0 = Math.floor(fx + (cc + quiet) * cell)
+                                                        var x1 = Math.ceil(fx + (cc + quiet + 1) * cell)
+                                                        ctx.fillRect(x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0))
+                                                    }
+                                                }
                                             }
                                         }
                                     }

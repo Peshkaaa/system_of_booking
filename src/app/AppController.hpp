@@ -43,6 +43,7 @@ class AppController : public QObject {
     Q_PROPERTY(int onlineDiscountPercent READ onlineDiscountPercent NOTIFY settingsChanged)
     Q_PROPERTY(double avgCheckMajor READ avgCheckMajor NOTIFY settingsChanged)
     Q_PROPERTY(QString dbFilePath READ dbFilePath CONSTANT)
+    Q_PROPERTY(QString dbDisplayPath READ dbDisplayPath CONSTANT)
     Q_PROPERTY(int dbSchemaVersion READ dbSchemaVersion CONSTANT)
     Q_PROPERTY(QStringList backupFiles READ backupFiles NOTIFY backupsChanged)
 
@@ -170,6 +171,7 @@ public:
     [[nodiscard]] int onlineDiscountPercent() const noexcept { return PricingService::activeOnlineDiscountPercent(); }
     [[nodiscard]] double avgCheckMajor() const noexcept { return Money::fromMinor(PricingService::activeAvgCheckMinor()).toMajor(); }
     [[nodiscard]] QString dbFilePath() const { return db_.filePath(); }
+    [[nodiscard]] QString dbDisplayPath() const;
     [[nodiscard]] int dbSchemaVersion() const { return db_.schemaVersion(); }
     [[nodiscard]] QStringList backupFiles() const { return db_.listBackups(); }
 
@@ -373,6 +375,7 @@ public:
                                            int newDurationMinutes);
     Q_INVOKABLE bool updateReservationComment(int reservationId, const QString& newComment);
     Q_INVOKABLE QVariantMap getReservationDetails(int reservationId) const;
+    Q_INVOKABLE QVariantMap encodeQrCode(const QString& text) const;
     Q_INVOKABLE QString formatReceiptText(int reservationId) const;
     Q_INVOKABLE QString formatReceiptInFormat(int reservationId, const QString& format) const;
     Q_INVOKABLE bool saveTextFile(const QString& filePathOrUrl, const QString& content);
