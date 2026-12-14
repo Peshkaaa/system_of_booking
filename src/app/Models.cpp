@@ -1,10 +1,58 @@
 #include "Models.hpp"
 #include <QDate>
+#include <QDir>
+#include <QFileInfo>
 #include <QTime>
+#include <QUrl>
 #include <algorithm>
 #include <cmath>
 
 namespace Olkha {
+
+namespace DishPhotoUtils {
+
+QString presetPhotoUrl(int presetIndex) {
+    if (presetIndex < 1 || presetIndex > 14) {
+        return QString{};
+    }
+    return QStringLiteral("qrc:/qt/qml/Olkha/UI/assets/dishes/dish_%1.jpg")
+        .arg(presetIndex, 2, 10, QLatin1Char('0'));
+}
+
+QString resolvePhotoUrl(int dishId,
+                        const QString& imagePath,
+                        const QString& customPhotosDir) {
+    const QString p = imagePath.trimmed();
+    if (p.compare(QLatin1String("none"), Qt::CaseInsensitive) == 0) {
+        return QString{};
+    }
+    if (p.startsWith(QLatin1String("preset:"), Qt::CaseInsensitive)) {
+        bool ok = false;
+        const int idx = p.mid(7).trimmed().toInt(&ok);
+        return ok ? presetPhotoUrl(idx) : QString{};
+    }
+    if (p.startsWith(QLatin1String("custom:"), Qt::CaseInsensitive)) {
+        const QString fileName = p.mid(7).trimmed();
+        if (fileName.isEmpty() ||
+            fileName.contains(QLatin1Char('/')) ||
+            fileName.contains(QLatin1Char('\\')) ||
+            fileName.contains(QStringLiteral("..")) ||
+            customPhotosDir.isEmpty()) {
+            return QString{};
+        }
+        const QString absPath = QDir(customPhotosDir).filePath(fileName);
+        return QFileInfo::exists(absPath) ? QUrl::fromLocalFile(absPath).toString() : QString{};
+    }
+    if (p.startsWith(QLatin1String("qrc:/qt/qml/Olkha/UI/assets/dishes/"))) {
+        return p;
+    }
+    if (p.isEmpty() && dishId >= 1 && dishId <= 14) {
+        return presetPhotoUrl(dishId);
+    }
+    return QString{};
+}
+
+} // namespace DishPhotoUtils
 
 namespace {
 bool isReservationLateToday(const ReservationInfo& r) {
@@ -705,6 +753,8 @@ QVariant DishListModel::data(const QModelIndex& index, int role) const {
         case DescriptionRole: return d.description;
         case RatingRole:      return ratings_.value(d.id, 0.0);
         case IsChefHitRole:   return d.tags.contains(QStringLiteral("хит шефа"), Qt::CaseInsensitive);
+        case ImagePathRole:   return d.imagePath;
+        case PhotoUrlRole:    return DishPhotoUtils::resolvePhotoUrl(d.id, d.imagePath, customPhotosDir_);
     }
     return QVariant{};
 }
@@ -724,8 +774,14 @@ QHash<int, QByteArray> DishListModel::roleNames() const {
         {TagsTextRole,    "tagsText"},
         {DescriptionRole, "description"},
         {RatingRole,      "rating"},
-        {IsChefHitRole,   "isChefHit"}
+        {IsChefHitRole,   "isChefHit"},
+        {ImagePathRole,   "imagePath"},
+        {PhotoUrlRole,    "photoUrl"}
     };
+}
+
+void DishListModel::setCustomPhotosDir(const QString& dirPath) {
+    customPhotosDir_ = dirPath;
 }
 
 void DishListModel::setDishes(std::vector<DishInfo> dishes, const QMap<int, double>& ratingsByDish) {
@@ -947,6 +1003,8 @@ QVariant MenuSetListModel::data(const QModelIndex& index, int role) const {
                 m[QStringLiteral("category")] = d.category;
                 m[QStringLiteral("priceText")] = d.price.format();
                 m[QStringLiteral("calories")] = d.calories;
+                m[QStringLiteral("imagePath")] = d.imagePath;
+                m[QStringLiteral("photoUrl")] = DishPhotoUtils::resolvePhotoUrl(d.id, d.imagePath, customPhotosDir_);
                 list.push_back(m);
             }
             return list;
@@ -977,11 +1035,37 @@ QHash<int, QByteArray> MenuSetListModel::roleNames() const {
     };
 }
 
+void MenuSetListModel::setCustomPhotosDir(const QString& dirPath) {
+    customPhotosDir_ = dirPath;
+}
+
 void MenuSetListModel::setMenuSets(std::vector<MenuSetRecommendation> sets) {
     beginResetModel();
     sets_ = std::move(sets);
     endResetModel();
     emit countChanged();
+}
+
+void MenuSetListModel::updateDishPresentation(int dishId,
+                                              const QString& name,
+                                              const QString& category,
+                                              const QString& imagePath) {
+    if (sets_.empty()) return;
+    bool changed = false;
+    for (auto& set : sets_) {
+        for (auto& d : set.dishes) {
+            if (d.id == dishId) {
+                d.name = name;
+                d.category = category;
+                d.imagePath = imagePath;
+                changed = true;
+            }
+        }
+    }
+    if (changed) {
+        emit dataChanged(index(0), index(static_cast<int>(sets_.size()) - 1),
+                         {DishesListRole, DishesSummaryRole});
+    }
 }
 
 MenuSetRecommendation MenuSetListModel::menuSetAt(int row) const {

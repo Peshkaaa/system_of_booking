@@ -11,6 +11,8 @@ qt_add_qml_module(olkha_ui
     SOURCES
         ${CMAKE_SOURCE_DIR}/src/app/Models.hpp
         ${CMAKE_SOURCE_DIR}/src/app/Models.cpp
+        ${CMAKE_SOURCE_DIR}/src/app/DishImageProvider.hpp
+        ${CMAKE_SOURCE_DIR}/src/app/DishImageProvider.cpp
         ${CMAKE_SOURCE_DIR}/src/app/AppController.hpp
         ${CMAKE_SOURCE_DIR}/src/app/AppController.cpp
     QML_FILES
@@ -31,6 +33,7 @@ qt_add_qml_module(olkha_ui
         components/OCalendarPopup.qml
         components/BarChart.qml
         components/DonutChart.qml
+        components/ODishPhoto.qml
         floor/TableTimeline.qml
         floor/DayGanttView.qml
         floor/FloorPlan.qml
@@ -49,6 +52,21 @@ qt_add_qml_module(olkha_ui
         pages/GuestsPage.qml
         pages/ReviewsPage.qml
         pages/SettingsPage.qml
+    RESOURCES
+        assets/dishes/dish_01.jpg
+        assets/dishes/dish_02.jpg
+        assets/dishes/dish_03.jpg
+        assets/dishes/dish_04.jpg
+        assets/dishes/dish_05.jpg
+        assets/dishes/dish_06.jpg
+        assets/dishes/dish_07.jpg
+        assets/dishes/dish_08.jpg
+        assets/dishes/dish_09.jpg
+        assets/dishes/dish_10.jpg
+        assets/dishes/dish_11.jpg
+        assets/dishes/dish_12.jpg
+        assets/dishes/dish_13.jpg
+        assets/dishes/dish_14.jpg
 )
 
 target_include_directories(olkha_ui PUBLIC

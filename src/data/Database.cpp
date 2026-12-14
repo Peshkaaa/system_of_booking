@@ -541,6 +541,43 @@ StatusResult Database::runMigrations() {
                 return StatusResult::err(QStringLiteral("Нарушена целостность внешних ключей после миграции v2."));
             }
         }
+        currentVersion = 2;
+    }
+
+    if (currentVersion < 3) {
+        bool hasImagePathCol = false;
+        {
+            QSqlQuery ti(db_);
+            if (ti.exec(QStringLiteral("PRAGMA table_info(dishes);"))) {
+                while (ti.next()) {
+                    if (ti.value(1).toString() == QLatin1String("image_path")) {
+                        hasImagePathCol = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        SqlTransaction tx(db_);
+        if (!hasImagePathCol) {
+            QFile mig3File(QStringLiteral(":/olkha/sql/003_dish_photos.sql"));
+            if (!mig3File.open(QIODevice::ReadOnly | QIODevice::Text)) {
+                return StatusResult::err(QStringLiteral("Не найден ресурс миграции :/olkha/sql/003_dish_photos.sql"));
+            }
+            auto execRes = executeSqlScript(QString::fromUtf8(mig3File.readAll()));
+            if (!execRes.isOk()) {
+                return execRes;
+            }
+        }
+
+        QSqlQuery verQuery(db_);
+        if (!verQuery.exec(QStringLiteral("PRAGMA user_version = 3;"))) {
+            return StatusResult::err(verQuery.lastError().text());
+        }
+        if (!tx.commit()) {
+            return StatusResult::err(db_.lastError().text());
+        }
+        currentVersion = 3;
     }
 
     return StatusResult::ok();

@@ -1,4 +1,5 @@
 #include "app/AppController.hpp"
+#include "app/DishImageProvider.hpp"
 #include "data/Database.hpp"
 #include <QGuiApplication>
 #include <QLibrary>
@@ -47,6 +48,7 @@ int main(int argc, char* argv[]) {
     controller.lockTerminal();
 
     QQmlApplicationEngine engine;
+    engine.addImageProvider(QStringLiteral("dishphoto"), new Olkha::DishImageProvider());
     engine.rootContext()->setContextProperty(QStringLiteral("app"), &controller);
     engine.loadFromModule(QStringLiteral("Olkha.UI"), QStringLiteral("Main"));
 

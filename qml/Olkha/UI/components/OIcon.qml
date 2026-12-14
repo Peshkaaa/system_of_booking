@@ -126,6 +126,14 @@ Canvas {
             ctx.moveTo(12, 4); ctx.lineTo(12, 15)
             ctx.moveTo(8, 11); ctx.lineTo(12, 15); ctx.lineTo(16, 11)
             ctx.moveTo(4, 19); ctx.lineTo(20, 19)
+        } else if (name === "upload") {
+            ctx.moveTo(12, 15); ctx.lineTo(12, 4)
+            ctx.moveTo(8, 8); ctx.lineTo(12, 4); ctx.lineTo(16, 8)
+            ctx.moveTo(4, 19); ctx.lineTo(20, 19)
+        } else if (name === "image") {
+            ctx.rect(3, 4, 18, 16)
+            ctx.moveTo(10, 9.5); ctx.arc(8.5, 9.5, 1.5, 0, Math.PI * 2)
+            ctx.moveTo(21, 15); ctx.lineTo(16, 10.5); ctx.lineTo(7, 19.5)
         } else if (name === "chevron-left") {
             ctx.moveTo(15, 6); ctx.lineTo(9, 12); ctx.lineTo(15, 18)
         } else if (name === "chevron-right") {

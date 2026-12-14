@@ -11,6 +11,13 @@
 
 namespace Olkha {
 
+namespace DishPhotoUtils {
+[[nodiscard]] QString presetPhotoUrl(int presetIndex);
+[[nodiscard]] QString resolvePhotoUrl(int dishId,
+                                      const QString& imagePath,
+                                      const QString& customPhotosDir);
+} // namespace DishPhotoUtils
+
 // ============================================================================
 // 1. FloorPlanModel — Столы на 2D-карте зала и в Шахматке дня
 // ============================================================================
@@ -316,7 +323,9 @@ public:
         TagsTextRole,
         DescriptionRole,
         RatingRole,
-        IsChefHitRole
+        IsChefHitRole,
+        ImagePathRole,
+        PhotoUrlRole
     };
 
     explicit DishListModel(QObject* parent = nullptr);
@@ -325,6 +334,7 @@ public:
     QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override;
     QHash<int, QByteArray> roleNames() const override;
 
+    void setCustomPhotosDir(const QString& dirPath);
     void setDishes(std::vector<DishInfo> dishes, const QMap<int, double>& ratingsByDish);
     void setFilters(const QString& category,
                     const QString& tag,
@@ -332,6 +342,7 @@ public:
                     double maxPriceMajor);
 
     [[nodiscard]] DishInfo dishById(int dishId) const;
+    [[nodiscard]] double ratingForDish(int dishId) const { return ratings_.value(dishId, 0.0); }
     [[nodiscard]] const std::vector<DishInfo>& allDishes() const noexcept { return all_; }
 
 signals:
@@ -343,6 +354,7 @@ private:
     std::vector<DishInfo> all_;
     std::vector<DishInfo> filtered_;
     QMap<int, double> ratings_;
+    QString customPhotosDir_;
     QString categoryFilter_;
     QString tagFilter_;
     QString keywordFilter_;
@@ -448,7 +460,9 @@ public:
     QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override;
     QHash<int, QByteArray> roleNames() const override;
 
+    void setCustomPhotosDir(const QString& dirPath);
     void setMenuSets(std::vector<MenuSetRecommendation> sets);
+    void updateDishPresentation(int dishId, const QString& name, const QString& category, const QString& imagePath);
     [[nodiscard]] MenuSetRecommendation menuSetAt(int row) const;
 
 signals:
@@ -456,6 +470,7 @@ signals:
 
 private:
     std::vector<MenuSetRecommendation> sets_;
+    QString customPhotosDir_;
 };
 
 // ============================================================================

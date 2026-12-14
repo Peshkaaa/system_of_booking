@@ -1,4 +1,5 @@
 #include "app/AppController.hpp"
+#include "app/DishImageProvider.hpp"
 #include "data/Database.hpp"
 #include <QDir>
 #include <QGuiApplication>
@@ -53,6 +54,7 @@ int main(int argc, char* argv[]) {
     controller.dismissToast();
 
     QQmlApplicationEngine engine;
+    engine.addImageProvider(QStringLiteral("dishphoto"), new Olkha::DishImageProvider());
     engine.rootContext()->setContextProperty(QStringLiteral("app"), &controller);
     engine.loadFromModule(QStringLiteral("Olkha.UI"), QStringLiteral("Main"));
     if (engine.rootObjects().isEmpty()) {
@@ -127,7 +129,7 @@ int main(int argc, char* argv[]) {
         recPage->setProperty("activeTab", 0);
     }
 
-    // 9. Авторское меню (гастрономическая витрина с плавающей корзиной предзаказа + поповер «?»)
+    // 9. Авторское меню (витрина в тёмной/светлой темах + поповер «?» + редактор фото блюда)
     controller.addDishByIdToCart(1, 2);
     controller.addDishByIdToCart(5, 1);
     controller.setCurrentPage(3);
@@ -138,7 +140,19 @@ int main(int argc, char* argv[]) {
         if (auto* popupObj = window->findChild<QObject*>(QStringLiteral("dishInfoPopup"))) {
             QMetaObject::invokeMethod(popupObj, "close");
         }
+
+        QMetaObject::invokeMethod(menuPage, "openDishEditorById", Q_ARG(QVariant, 5));
+        if (auto* editorObj = window->findChild<QObject*>(QStringLiteral("dishEditorDialog"))) {
+            editorObj->setProperty("galleryExpanded", true);
+        }
+        capture(QStringLiteral("09d_menu_dish_editor.png"), 1460, 900);
+        if (auto* editorObj = window->findChild<QObject*>(QStringLiteral("dishEditorDialog"))) {
+            QMetaObject::invokeMethod(editorObj, "close");
+        }
     }
+    controller.setIsDarkTheme(false);
+    capture(QStringLiteral("09c_menu_light_wide.png"), 1460, 900);
+    controller.setIsDarkTheme(true);
     controller.preorderCartModel()->clear();
 
     // 10. CRM-база гостей и история визитов

@@ -171,6 +171,7 @@ struct DishInfo {
     int prepTimeMin = 15;
     QStringList tags;       // "вегетарианское", "без глютена", "морепродукты", "хит шефа", "легкое", "острое"
     QString description;
+    QString imagePath;      // "", "none", "preset:01..14", "custom:<file.jpg>"
     bool isActive = true;
 };
 

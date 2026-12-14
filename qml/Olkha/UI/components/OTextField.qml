@@ -11,6 +11,7 @@ ColumnLayout {
     property alias validator: inputField.validator
     property alias echoMode: inputField.echoMode
     property alias maximumLength: inputField.maximumLength
+    property alias cursorPosition: inputField.cursorPosition
     property string errorText: ""
     property bool readOnly: false
     signal editingFinished()

@@ -45,7 +45,7 @@ private:
 
 class Database {
 public:
-    static constexpr int CURRENT_SCHEMA_VERSION = 2;
+    static constexpr int CURRENT_SCHEMA_VERSION = 3;
 
     explicit Database(QString connectionName = QStringLiteral("olkha_sql_conn"));
     ~Database();

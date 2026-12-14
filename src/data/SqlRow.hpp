@@ -37,7 +37,7 @@ namespace Olkha::SqlRow {
 
 [[nodiscard]] inline DishInfo mapDish(const QSqlQuery& q) {
     // SELECT d.id, d.category_id, c.name, c.course, d.name, d.price_minor,
-    //        d.weight_g, d.kcal, d.prep_min, d.description, d.is_active
+    //        d.weight_g, d.kcal, d.prep_min, d.description, d.is_active, COALESCE(d.image_path, '')
     DishInfo d;
     d.id = q.value(0).toInt();
     d.categoryId = q.value(1).toInt();
@@ -56,6 +56,7 @@ namespace Olkha::SqlRow {
     d.prepTimeMin = q.value(8).toInt();
     d.description = q.value(9).toString();
     d.isActive = q.value(10).toInt() != 0;
+    d.imagePath = q.value(11).toString();
     return d;
 }
 

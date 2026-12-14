@@ -1,4 +1,5 @@
 #include "app/AppController.hpp"
+#include "app/DishImageProvider.hpp"
 #include "data/Database.hpp"
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
@@ -105,6 +106,7 @@ private slots:
         AppController controller(db);
 
         QQmlApplicationEngine engine;
+        engine.addImageProvider(QStringLiteral("dishphoto"), new DishImageProvider());
         engine.rootContext()->setContextProperty(QStringLiteral("app"), &controller);
         engine.loadFromModule(QStringLiteral("Olkha.UI"), QStringLiteral("Main"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -252,6 +254,7 @@ private slots:
         AppController controller(dbEmpty);
 
         QQmlApplicationEngine engine;
+        engine.addImageProvider(QStringLiteral("dishphoto"), new DishImageProvider());
         engine.rootContext()->setContextProperty(QStringLiteral("app"), &controller);
         engine.loadFromModule(QStringLiteral("Olkha.UI"), QStringLiteral("Main"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -295,6 +298,7 @@ private slots:
         controller.setFloorViewMode(1); // Шахматка дня
 
         QQmlApplicationEngine engine;
+        engine.addImageProvider(QStringLiteral("dishphoto"), new DishImageProvider());
         engine.rootContext()->setContextProperty(QStringLiteral("app"), &controller);
         engine.loadFromModule(QStringLiteral("Olkha.UI"), QStringLiteral("Main"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -400,6 +404,7 @@ private slots:
         controller.setFloorViewMode(0);
 
         QQmlApplicationEngine engine;
+        engine.addImageProvider(QStringLiteral("dishphoto"), new DishImageProvider());
         engine.rootContext()->setContextProperty(QStringLiteral("app"), &controller);
         engine.loadFromModule(QStringLiteral("Olkha.UI"), QStringLiteral("Main"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -528,7 +533,7 @@ private slots:
         QTest::qWait(40);
         QCOMPARE(tabTables->property("selected").toBool(), true);
 
-        // 7. Кнопка «?» на карточке блюда в Меню открывает всплывающее описание блюда
+        // 7. Кнопка «?» и клик по фото-миниатюре на карточке блюда открывают попап с фото и рейтингом + редактор фото + векторный фолбэк (id > 14)
         controller.setCurrentPage(3);
         QTest::qWait(60);
         auto* dishInfoBtn = findQuickItemByName(window->contentItem(), QStringLiteral("dishInfoBtn_1"));
@@ -538,9 +543,44 @@ private slots:
         auto* dishInfoPopup = window->findChild<QObject*>(QStringLiteral("dishInfoPopup"));
         QVERIFY2(dishInfoPopup != nullptr, "dishInfoPopup not found in MenuPage");
         QCOMPARE(dishInfoPopup->property("opened").toBool(), true);
+        QVERIFY(dishInfoPopup->property("infoRating").toDouble() >= 4.9);
+        QVERIFY(!dishInfoPopup->property("infoPhotoUrl").toString().isEmpty());
+        QMetaObject::invokeMethod(dishInfoPopup, "close");
+        QTest::qWait(40);
+        QCOMPARE(dishInfoPopup->property("opened").toBool(), false);
+
+        // Клик по самой миниатюре блюда также открывает dishInfoPopup
+        auto* dishThumbBtn = findQuickItemByName(window->contentItem(), QStringLiteral("dishThumbBtn_1"));
+        QVERIFY2(dishThumbBtn != nullptr, "dishThumbBtn_1 not found in MenuPage");
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, itemCenterInWindow(dishThumbBtn));
+        QTest::qWait(50);
+        QCOMPARE(dishInfoPopup->property("opened").toBool(), true);
+
+        // Редактор блюда с выбором фото и добавлением нового блюда без фото (векторный фолбэк id > 14)
+        if (auto* menuPage = window->findChild<QObject*>(QStringLiteral("menuPageView"))) {
+            QMetaObject::invokeMethod(dishInfoPopup, "close");
+            QTest::qWait(30);
+            QMetaObject::invokeMethod(menuPage, "openDishEditorById", Q_ARG(QVariant, 5));
+            QTest::qWait(50);
+            auto* dishEditor = window->findChild<QObject*>(QStringLiteral("dishEditorDialog"));
+            QVERIFY2(dishEditor != nullptr, "dishEditorDialog not found in MenuPage");
+            QCOMPARE(dishEditor->property("opened").toBool(), true);
+            dishEditor->setProperty("galleryExpanded", true);
+            QTest::qWait(50);
+        }
+
+        // Создаём новое блюдо без фото (id > 14) для проверки векторного фолбэка без QML-предупреждений
+        QVERIFY(controller.saveDish(
+            0, QStringLiteral("Сезонный пирог"), QStringLiteral("Десерты"),
+            17.50, 180, 320, 10, {QStringLiteral("вегетарианское")}, QStringLiteral("Без фото — векторный фолбэк"), QString{}));
+        QTest::qWait(50);
+
         controller.lockTerminal();
         QTest::qWait(40);
         QCOMPARE(dishInfoPopup->property("opened").toBool(), false);
+        if (auto* dishEditor = window->findChild<QObject*>(QStringLiteral("dishEditorDialog"))) {
+            QCOMPARE(dishEditor->property("opened").toBool(), false);
+        }
         QVERIFY(controller.loginWithPin(QStringLiteral("0000")));
         QCoreApplication::processEvents();
 

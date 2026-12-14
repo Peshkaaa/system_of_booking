@@ -4,10 +4,15 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QImage>
+#include <QImageReader>
+#include <QPainter>
 #include <QSettings>
+#include <QStandardPaths>
 #include <QTextStream>
 #include <QTime>
 #include <QUrl>
+#include <QUuid>
 #include <algorithm>
 #include <cmath>
 
@@ -37,6 +42,8 @@ AppController::AppController(Database& db, QObject* parent)
 
     // Инициализация настроек ресторана и глобальных синглтонов расписания / валюты
     applyRestaurantSettings(settingsRepo_.loadSettings());
+    dishModel_.setCustomPhotosDir(dishPhotosDir());
+    menuSetModel_.setCustomPhotosDir(dishPhotosDir());
 
     // Инициализация сессии сотрудника по умолчанию (для unit-тестов; main.cpp вызывает lockTerminal())
     currentStaff_.id = 1;
@@ -1682,6 +1689,111 @@ void AppController::setMenuFilters(const QString& category,
     dishModel_.setFilters(category, tag, keyword, maxPriceMajor);
 }
 
+QString AppController::dishPhotosDir() const {
+    const QString dbPath = db_.filePath();
+    if (!dbPath.isEmpty() && dbPath != QStringLiteral(":memory:")) {
+        return QFileInfo(dbPath).dir().filePath(QStringLiteral("dish_photos"));
+    }
+    return QDir(QStandardPaths::writableLocation(QStandardPaths::TempLocation))
+        .filePath(QStringLiteral("olkha_mem_dish_photos"));
+}
+
+QString AppController::resolveDishPhotoUrl(int dishId, const QString& imagePath) const {
+    return DishPhotoUtils::resolvePhotoUrl(dishId, imagePath, dishPhotosDir());
+}
+
+QString AppController::importDishPhoto(const QString& sourceFileOrUrl) {
+    if (!requireManager(QStringLiteral("Загрузка фото блюда"))) {
+        return QString{};
+    }
+    QString localPath = sourceFileOrUrl.trimmed();
+    if (localPath.isEmpty()) {
+        return QString{};
+    }
+    const QUrl url(localPath);
+    if (url.isLocalFile()) {
+        localPath = url.toLocalFile();
+    }
+    if (!QFileInfo::exists(localPath)) {
+        showToast(QStringLiteral("Выбранный файл изображения не найден."), QStringLiteral("error"));
+        return QString{};
+    }
+
+    QImageReader reader(localPath);
+    reader.setAutoTransform(true);
+    QImage img = reader.read();
+    if (img.isNull() || img.width() < 16 || img.height() < 16) {
+        showToast(QStringLiteral("Не удалось прочитать изображение (поддерживаются JPG, PNG, WEBP, BMP)."),
+                  QStringLiteral("error"));
+        return QString{};
+    }
+
+    // Центрированный квадратный кроп и плавный даунскейл до 480×480
+    const int side = std::min(img.width(), img.height());
+    const int offsetX = (img.width() - side) / 2;
+    const int offsetY = (img.height() - side) / 2;
+    QImage square = img.copy(offsetX, offsetY, side, side);
+    if (side > 480) {
+        square = square.scaled(480, 480, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    }
+
+    QImage finalRgb(square.size(), QImage::Format_RGB32);
+    if (square.hasAlphaChannel()) {
+        finalRgb.fill(QColor(0x1B, 0x19, 0x16));
+        QPainter painter(&finalRgb);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+        painter.drawImage(0, 0, square);
+        painter.end();
+    } else {
+        finalRgb = square.convertToFormat(QImage::Format_RGB32);
+    }
+
+    const QString targetDir = dishPhotosDir();
+    if (!QDir().mkpath(targetDir)) {
+        showToast(QStringLiteral("Не удалось создать каталог для хранения фото блюд."), QStringLiteral("error"));
+        return QString{};
+    }
+
+    const QString fileName = QString("dish_%1.jpg")
+        .arg(QUuid::createUuid().toString(QUuid::Id128).left(12));
+    const QString targetPath = QDir(targetDir).filePath(fileName);
+    if (!finalRgb.save(targetPath, "JPEG", 86)) {
+        showToast(QStringLiteral("Не удалось сохранить оптимизированное фото блюда."), QStringLiteral("error"));
+        return QString{};
+    }
+
+    return QStringLiteral("custom:") + fileName;
+}
+
+QVariantList AppController::builtInDishPhotoPresets() const {
+    static const QStringList labels = {
+        QStringLiteral("Тартар из лосося"),
+        QStringLiteral("Буррата с томатами"),
+        QStringLiteral("Крем-суп из боровиков"),
+        QStringLiteral("Том Ям с креветками"),
+        QStringLiteral("Стейк Рибай Prime"),
+        QStringLiteral("Филе палтуса"),
+        QStringLiteral("Драники с щёчкой"),
+        QStringLiteral("Утиная грудка Магре"),
+        QStringLiteral("Ризотто с лисичками"),
+        QStringLiteral("Фисташковый тирамису"),
+        QStringLiteral("Сорбет Манго-Маракуйя"),
+        QStringLiteral("Лимонад Лаванда"),
+        QStringLiteral("Облепиховый сбор"),
+        QStringLiteral("Клюквенный спритц")
+    };
+    QVariantList out;
+    out.reserve(labels.size());
+    for (int i = 1; i <= labels.size(); ++i) {
+        QVariantMap item;
+        item[QStringLiteral("token")] = QStringLiteral("preset:%1").arg(i, 2, 10, QLatin1Char('0'));
+        item[QStringLiteral("url")] = DishPhotoUtils::presetPhotoUrl(i);
+        item[QStringLiteral("label")] = labels.at(i - 1);
+        out.push_back(item);
+    }
+    return out;
+}
+
 QVariantMap AppController::getDishDetails(int dishId) const {
     const DishInfo d = dishModel_.dishById(dishId);
     QVariantMap m;
@@ -1694,6 +1806,9 @@ QVariantMap AppController::getDishDetails(int dishId) const {
     m[QStringLiteral("prepTimeMin")] = d.prepTimeMin;
     m[QStringLiteral("tags")] = d.tags;
     m[QStringLiteral("description")] = d.description;
+    m[QStringLiteral("rating")] = dishModel_.ratingForDish(d.id);
+    m[QStringLiteral("imagePath")] = d.imagePath;
+    m[QStringLiteral("photoUrl")] = resolveDishPhotoUrl(d.id, d.imagePath);
     return m;
 }
 
@@ -1705,7 +1820,8 @@ bool AppController::saveDish(int dishId,
                              int calories,
                              int prepTimeMin,
                              const QStringList& tags,
-                             const QString& description) {
+                             const QString& description,
+                             const QString& imagePath) {
     if (!requireManager(QStringLiteral("Редактирование меню"))) {
         return false;
     }
@@ -1724,6 +1840,11 @@ bool AppController::saveDish(int dishId,
     d.prepTimeMin = std::max(1, prepTimeMin);
     d.tags = tags;
     d.description = description.trimmed();
+    if (imagePath == QStringLiteral("__KEEP__")) {
+        d.imagePath = (dishId > 0) ? dishModel_.dishById(dishId).imagePath : QString{};
+    } else {
+        d.imagePath = imagePath.trimmed();
+    }
 
     if (dishId <= 0) {
         auto res = dishRepo_.addDish(d);
@@ -1745,6 +1866,7 @@ bool AppController::saveDish(int dishId,
             return false;
         }
         preorderCartModel_.updateDishInfo(d.id, d.name, d.price.minor());
+        menuSetModel_.updateDishPresentation(d.id, d.name, d.category, d.imagePath);
         reloadDishesView();
         logAudit(QStringLiteral("Обновлено блюдо"),
                  QStringLiteral("dish"),

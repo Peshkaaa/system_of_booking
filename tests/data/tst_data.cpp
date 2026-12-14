@@ -21,7 +21,7 @@ private slots:
         const auto openRes = db.open(QStringLiteral(":memory:"), true, refDate);
         QVERIFY2(openRes.isOk(), qPrintable(openRes.error()));
         QCOMPARE(db.schemaVersion(), Database::CURRENT_SCHEMA_VERSION);
-        QCOMPARE(db.schemaVersion(), 2);
+        QCOMPARE(db.schemaVersion(), 3);
 
         SqlTableRepository tableRepo(db);
         SqlDishRepository dishRepo(db);
@@ -39,11 +39,25 @@ private slots:
         QCOMPARE(v1.minDeposit.minor(), 15000);
         QVERIFY(v1.planX > 0.0 && v1.planY > 0.0);
 
-        // 2. 14 блюд и цена авторских драников (#7) = 34 BYN
+        // 2. 14 блюд, цена авторских драников (#7) = 34 BYN и сохранение image_path (v3)
         const auto dishes = dishRepo.getAllDishes();
         QCOMPARE(static_cast<int>(dishes.size()), 14);
         const DishInfo draniki = dishRepo.getDishById(7);
         QCOMPARE(draniki.price.minor(), 3400);
+        QVERIFY(draniki.imagePath.isEmpty());
+
+        DishInfo customDish;
+        customDish.name = QStringLiteral("Тестовый судак");
+        customDish.category = QStringLiteral("Горячее");
+        customDish.price = Money::fromMajor(42.0);
+        customDish.imagePath = QStringLiteral("preset:06");
+        const auto addDishRes = dishRepo.addDish(customDish);
+        QVERIFY(addDishRes.isOk());
+        QCOMPARE(dishRepo.getDishById(addDishRes.value()).imagePath, QStringLiteral("preset:06"));
+        customDish.imagePath = QStringLiteral("custom:dish_sample.jpg");
+        QVERIFY(dishRepo.updateDish(customDish).isOk());
+        QCOMPARE(dishRepo.getDishById(addDishRes.value()).imagePath, QStringLiteral("custom:dish_sample.jpg"));
+        QVERIFY(dishRepo.softDeleteDish(addDishRes.value()).isOk());
 
         // 3. 4 демо-брони с белорусскими номерами +375 и сумма предзаказа #1001 = 162 BYN (без скидки)
         const auto reservations = resRepo.getReservationsByDate(refDate);

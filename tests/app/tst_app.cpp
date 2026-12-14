@@ -2,8 +2,10 @@
 #include "data/Database.hpp"
 #include <QAbstractItemModelTester>
 #include <QFile>
+#include <QImage>
 #include <QSignalSpy>
 #include <QTemporaryDir>
+#include <QUrl>
 #include <QtTest>
 #include <limits>
 
@@ -419,6 +421,76 @@ private slots:
         QVERIFY(ctrlEmpty.saveTable(0, QStringLiteral("W1"), QStringLiteral("Панорамные окна"), 2, QStringLiteral("round"), 0, true, false, false, true, QStringLiteral("Первый стол")));
         QVERIFY(ctrlEmpty.selectedTableId() > 0);
         QCOMPARE(ctrlEmpty.floorModel()->rowCount(), 1);
+    }
+
+    void testDishPhotoManagementAndImport() {
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+        const QString dbPath = tempDir.filePath(QStringLiteral("olkha_photos.db"));
+
+        Database db(QStringLiteral("test_app_photos_conn"));
+        const QDate refDate(2026, 10, 29);
+        QVERIFY(db.open(dbPath, true, refDate, false).isOk());
+
+        AppController ctrl(db);
+
+        // 1. Детали блюда #1 содержат рейтинг из отзывов и встроенное фото
+        const QVariantMap d1 = ctrl.getDishDetails(1);
+        QVERIFY(d1.value(QStringLiteral("rating")).toDouble() >= 4.9);
+        QVERIFY(d1.value(QStringLiteral("photoUrl")).toString().endsWith(QStringLiteral("dish_01.jpg")));
+        QCOMPARE(ctrl.builtInDishPhotoPresets().size(), 14);
+
+        // 2. Импорт пользовательского PNG (800x600 с альфа-каналом) -> квадрат 480x480 JPEG в dish_photos/
+        QImage srcImg(800, 600, QImage::Format_ARGB32);
+        srcImg.fill(QColor(217, 126, 74, 180));
+        const QString srcPngPath = tempDir.filePath(QStringLiteral("upload_sample.png"));
+        QVERIFY(srcImg.save(srcPngPath, "PNG"));
+
+        const QString token = ctrl.importDishPhoto(QUrl::fromLocalFile(srcPngPath).toString());
+        QVERIFY2(token.startsWith(QStringLiteral("custom:")), qPrintable(token));
+
+        const QString resolvedUrl = ctrl.resolveDishPhotoUrl(1, token);
+        QVERIFY(resolvedUrl.startsWith(QStringLiteral("file:///")));
+        const QImage savedImg(QUrl(resolvedUrl).toLocalFile());
+        QVERIFY(!savedImg.isNull());
+        QCOMPARE(savedImg.width(), 480);
+        QCOMPARE(savedImg.height(), 480);
+
+        // Защита от path traversal
+        QVERIFY(ctrl.resolveDishPhotoUrl(1, QStringLiteral("custom:../olkha_photos.db")).isEmpty());
+
+        // 3. Сохранение кастомного фото, сохранение при 9-аргументном saveDish и скрытие ("none")
+        QVERIFY(ctrl.saveDish(1, QStringLiteral("Тартар с новым фото"), QStringLiteral("Закуски"),
+                              35.0, 190, 310, 12, {QStringLiteral("хит шефа")}, QStringLiteral("Описание"), token));
+        QCOMPARE(ctrl.getDishDetails(1).value(QStringLiteral("imagePath")).toString(), token);
+        QCOMPARE(ctrl.getDishDetails(1).value(QStringLiteral("photoUrl")).toString(), resolvedUrl);
+
+        // Повторный 9-аргументный вызов (без imagePath) не должен затереть кастомное фото
+        QVERIFY(ctrl.saveDish(1, QStringLiteral("Тартар обновлён"), QStringLiteral("Закуски"),
+                              36.0, 190, 310, 12, {QStringLiteral("хит шефа")}, QStringLiteral("Описание")));
+        QCOMPARE(ctrl.getDishDetails(1).value(QStringLiteral("imagePath")).toString(), token);
+
+        // Явное отключение фото ("none") -> пустой photoUrl (векторный фолбэк)
+        QVERIFY(ctrl.saveDish(1, QStringLiteral("Тартар без фото"), QStringLiteral("Закуски"),
+                              36.0, 190, 310, 12, {QStringLiteral("хит шефа")}, QStringLiteral("Описание"), QStringLiteral("none")));
+        QVERIFY(ctrl.getDishDetails(1).value(QStringLiteral("photoUrl")).toString().isEmpty());
+
+        // 4. Новое блюдо с фото из встроенной коллекции (preset:08)
+        QVERIFY(ctrl.saveDish(0, QStringLiteral("Утка от шефа"), QStringLiteral("Горячее"),
+                              49.0, 280, 560, 22, {QStringLiteral("хит шефа")}, QStringLiteral("Новинка"), QStringLiteral("preset:08")));
+        int createdId = 0;
+        for (const auto& d : ctrl.dishModel()->allDishes()) {
+            if (d.name == QStringLiteral("Утка от шефа")) {
+                createdId = d.id;
+                break;
+            }
+        }
+        QVERIFY(createdId > 14);
+        QVERIFY(ctrl.getDishDetails(createdId).value(QStringLiteral("photoUrl")).toString().endsWith(QStringLiteral("dish_08.jpg")));
+
+        // 5. RBAC: Хостес не может импортировать фото блюд
+        QVERIFY(ctrl.loginWithPin(QStringLiteral("1111")));
+        QVERIFY(ctrl.importDishPhoto(srcPngPath).isEmpty());
     }
 };
 

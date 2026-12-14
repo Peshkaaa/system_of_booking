@@ -36,8 +36,17 @@ Item {
             d.weightGrams || 0,
             d.calories || 0,
             d.prepTimeMin || 0,
-            0.0,
-            d.tags || [])
+            Number(d.rating || 0.0),
+            d.tags || [],
+            d.photoUrl || "")
+    }
+
+    function openDishEditorById(targetDishId) {
+        dishEditor.openForEdit(targetDishId)
+    }
+
+    function openDishEditorForCreate() {
+        dishEditor.openForCreate()
     }
 
     function tagColor(tagStr) {
@@ -60,6 +69,7 @@ Item {
 
     DishEditorDialog {
         id: dishEditor
+        objectName: "dishEditorDialog"
         appController: root.appController
     }
 
@@ -67,7 +77,7 @@ Item {
         id: deleteDishConfirm
     }
 
-    // Всплывающая карточка состава и описания блюда по клику на кнопку «?»
+    // Всплывающая карточка состава и описания блюда по клику на фото или кнопку «?»
     Popup {
         id: dishInfoPopup
         objectName: "dishInfoPopup"
@@ -81,8 +91,9 @@ Item {
         property int infoPrepMin: 0
         property double infoRating: 0.0
         property var infoTags: []
+        property string infoPhotoUrl: ""
 
-        function openForDish(dId, dName, dCat, dPrice, dDesc, dWeight, dCal, dPrep, dRating, dTags) {
+        function openForDish(dId, dName, dCat, dPrice, dDesc, dWeight, dCal, dPrep, dRating, dTags, dPhotoUrl) {
             infoDishId = dId
             infoName = dName
             infoCategory = dCat
@@ -93,11 +104,13 @@ Item {
             infoPrepMin = dPrep
             infoRating = dRating
             infoTags = dTags || []
+            infoPhotoUrl = dPhotoUrl || ""
             open()
         }
 
         anchors.centerIn: Overlay.overlay
-        width: Math.min(460, root.width - 40)
+        readonly property real maxPopupWidthForHeight: Overlay.overlay ? Math.max(320, Overlay.overlay.height - 300) : 400
+        width: Math.min(400, maxPopupWidthForHeight, root.width - 40)
         padding: Theme.s5
         modal: true
         focus: true
@@ -156,6 +169,18 @@ Item {
                     iconName: "close"
                     onClicked: dishInfoPopup.close()
                 }
+            }
+
+            // Полное квадратное 1:1 фото блюда целиком без обрезки (+ векторный фолбэк)
+            ODishPhoto {
+                id: popupHeroBox
+                Layout.fillWidth: true
+                Layout.preferredHeight: hasPhoto ? Math.max(200, dishInfoPopup.availableWidth) : 116
+                photoUrl: dishInfoPopup.infoPhotoUrl
+                category: dishInfoPopup.infoCategory
+                cornerRadius: Theme.rLg
+                heroBackdrop: true
+                activeEffect: dishInfoPopup.opened
             }
 
             Text {
@@ -401,6 +426,7 @@ Item {
                 readonly property double dRating: model.rating
                 readonly property bool dChefHit: model.isChefHit
                 readonly property var dTags: model.tagsList || []
+                readonly property string dPhotoUrl: model.photoUrl || ""
 
                 width: dishesGrid.cellWidth
                 height: dishesGrid.cellHeight
@@ -410,9 +436,9 @@ Item {
                     anchors.fill: parent
                     anchors.margins: 5
                     radius: Theme.rLg
-                    color: dishCardHover.containsMouse ? Theme.surfaceHover : Theme.surfaceRaised
+                    color: (dishCardHover.containsMouse || dishThumbMouse.containsMouse) ? Theme.surfaceHover : Theme.surfaceRaised
                     border.width: 1
-                    border.color: dishCardHover.containsMouse ? Theme.borderStrong : Theme.borderSubtle
+                    border.color: (dishCardHover.containsMouse || dishThumbMouse.containsMouse) ? Theme.borderStrong : Theme.borderSubtle
                     clip: true
 
                     Behavior on color { ColorAnimation { duration: 130 } }
@@ -431,196 +457,88 @@ Item {
                         spacing: 12
 
                         // ====================================================
-                        // Авторский гастрономический медальон блюда (вид подачи сверху)
+                        // Авторское фото блюда в едином стиле «Ольхи» (+ векторный фолбэк)
                         // ====================================================
-                        Rectangle {
-                            Layout.preferredWidth: 78
+                        ODishPhoto {
+                            id: dishThumbBox
+                            Layout.preferredWidth: 82
                             Layout.preferredHeight: 86
                             Layout.alignment: Qt.AlignVCenter
-                            radius: Theme.rMd
-                            clip: true
-                            border.width: 1
-                            border.color: Qt.alpha(Theme.borderStrong, 0.45)
-                            color: {
-                                var cat = dishDelegate.dCategory
-                                if (Theme.isDark) {
-                                    if (cat === "Горячее") return "#2B1D17"
-                                    if (cat === "Закуски") return "#1D2822"
-                                    if (cat === "Супы")    return "#2A2418"
-                                    if (cat === "Десерты") return "#2B1E26"
-                                    return "#19252E"
-                                } else {
-                                    if (cat === "Горячее") return "#F8E5DA"
-                                    if (cat === "Закуски") return "#E2F1E6"
-                                    if (cat === "Супы")    return "#F8EEDB"
-                                    if (cat === "Десерты") return "#F6E3EE"
-                                    return "#E0EEF8"
-                                }
-                            }
+                            photoUrl: dishDelegate.dPhotoUrl
+                            category: dishDelegate.dCategory
+                            cornerRadius: Theme.rMd
+                            imageScale: 1.15
+                            imageOffsetY: -5
+                            hovered: dishThumbMouse.containsMouse
+                            showBottomGradient: true
+                            bottomLabel: dishDelegate.dCategory.toUpperCase()
 
-                            Canvas {
-                                id: dishArtCanvas
-                                anchors.fill: parent
-                                antialiasing: true
-                                renderStrategy: Canvas.Cooperative
-
-                                Connections {
-                                    target: Theme
-                                    function onIsDarkChanged() { dishArtCanvas.requestPaint() }
-                                }
-
-                                onPaint: {
-                                    var ctx = getContext("2d")
-                                    ctx.reset()
-                                    var w = width
-                                    var h = height
-                                    var cx = w * 0.5
-                                    var cy = h * 0.39
-                                    var s = Math.min(1.0, (h - 24) / 68.0)
-                                    ctx.save()
-                                    ctx.translate(cx, cy)
-                                    ctx.scale(s, s)
-                                    ctx.translate(-cx, -cy)
-                                    var dark = Theme.isDark
-                                    var cat = dishDelegate.dCategory
-
-                                    // Тень под фарфоровой/сланцевой тарелкой
-                                    ctx.beginPath()
-                                    ctx.ellipse(cx - 31, cy - 29, 62, 62)
-                                    ctx.fillStyle = dark ? "rgba(0,0,0,0.36)" : "rgba(40,25,15,0.12)"
-                                    ctx.fill()
-
-                                    // Тарелка подачи
-                                    ctx.beginPath()
-                                    ctx.ellipse(cx - 30, cy - 30, 60, 60)
-                                    ctx.fillStyle = dark ? "#332E2A" : "#FFFFFF"
-                                    ctx.fill()
-                                    ctx.lineWidth = 1.2
-                                    ctx.strokeStyle = dark ? "rgba(255,245,235,0.16)" : "rgba(60,45,30,0.12)"
-                                    ctx.stroke()
-
-                                    // Внутреннее зеркало тарелки
-                                    ctx.beginPath()
-                                    ctx.ellipse(cx - 22, cy - 22, 44, 44)
-                                    ctx.strokeStyle = dark ? "rgba(255,245,235,0.08)" : "rgba(60,45,30,0.07)"
-                                    ctx.lineWidth = 1
-                                    ctx.stroke()
-
-                                    if (cat === "Горячее") {
-                                        // Стейк / филе с полосками гриля, веточкой розмарина и каплями демигласа
-                                        ctx.beginPath()
-                                        ctx.ellipse(cx - 16, cy - 11, 30, 21)
-                                        ctx.fillStyle = "#9C4A2D"
-                                        ctx.fill()
-                                        ctx.strokeStyle = "#692D18"
-                                        ctx.lineWidth = 1.2
-                                        ctx.stroke()
-
-                                        // Полоски гриля
-                                        ctx.strokeStyle = "#4A1E0E"
-                                        ctx.lineWidth = 1.6
-                                        for (var gi = -8; gi <= 8; gi += 5) {
-                                            ctx.beginPath()
-                                            ctx.moveTo(cx + gi - 3, cy - 7)
-                                            ctx.lineTo(cx + gi + 2, cy + 6)
-                                            ctx.stroke()
-                                        }
-                                        // Веточка зелени и капли соуса
-                                        ctx.strokeStyle = "#6FB06A"
-                                        ctx.lineWidth = 1.8
-                                        ctx.beginPath()
-                                        ctx.moveTo(cx - 10, cy - 13); ctx.lineTo(cx + 9, cy - 15)
-                                        ctx.stroke()
-                                        ctx.fillStyle = "#D97E4A"
-                                        ctx.beginPath(); ctx.ellipse(cx + 11, cy + 9, 5, 5); ctx.fill()
-                                        ctx.beginPath(); ctx.ellipse(cx + 5, cy + 14, 3.5, 3.5); ctx.fill()
-                                    } else if (cat === "Закуски") {
-                                        // Авторский тартар / буррата в кулинарном кольце с муссом авокадо
-                                        ctx.beginPath()
-                                        ctx.ellipse(cx - 14, cy - 14, 28, 28)
-                                        ctx.fillStyle = "#E07A5F"
-                                        ctx.fill()
-                                        ctx.beginPath()
-                                        ctx.ellipse(cx - 8, cy - 8, 16, 16)
-                                        ctx.fillStyle = "#81B29A"
-                                        ctx.fill()
-                                        ctx.beginPath()
-                                        ctx.ellipse(cx - 3, cy - 3, 6, 6)
-                                        ctx.fillStyle = "#F4F1DE"
-                                        ctx.fill()
-                                    } else if (cat === "Супы") {
-                                        // Крем-суп с трюфельной спиралью сливок и зеленью
-                                        ctx.beginPath()
-                                        ctx.ellipse(cx - 18, cy - 18, 36, 36)
-                                        ctx.fillStyle = "#C9965B"
-                                        ctx.fill()
-                                        ctx.strokeStyle = "#FFF5E4"
-                                        ctx.lineWidth = 1.6
-                                        ctx.beginPath()
-                                        ctx.arc(cx, cy, 9, 0, Math.PI * 1.65, false)
-                                        ctx.stroke()
-                                        ctx.fillStyle = "#5E9E62"
-                                        ctx.beginPath(); ctx.ellipse(cx - 3, cy - 3, 6, 6); ctx.fill()
-                                    } else if (cat === "Десерты") {
-                                        // Авторский десерт с фисташковым кремом и ягодой
-                                        ctx.beginPath()
-                                        ctx.moveTo(cx - 14, cy + 10)
-                                        ctx.lineTo(cx + 14, cy + 10)
-                                        ctx.lineTo(cx + 6, cy - 13)
-                                        ctx.closePath()
-                                        ctx.fillStyle = "#D4A373"
-                                        ctx.fill()
-                                        ctx.beginPath()
-                                        ctx.ellipse(cx - 5, cy - 11, 10, 10)
-                                        ctx.fillStyle = "#C94A5A"
-                                        ctx.fill()
-                                        ctx.beginPath()
-                                        ctx.ellipse(cx + 4, cy - 6, 6, 6)
-                                        ctx.fillStyle = "#8CB369"
-                                        ctx.fill()
-                                    } else {
-                                        // Авторский коктейль / лимонад со льдом и долькой цитруса
-                                        ctx.beginPath()
-                                        ctx.ellipse(cx - 15, cy - 15, 30, 30)
-                                        ctx.fillStyle = "#4EA8DE"
-                                        ctx.fill()
-                                        ctx.strokeStyle = "#BCE4FA"
-                                        ctx.lineWidth = 1.5
-                                        ctx.stroke()
-                                        // Долька лайма/апельсина
-                                        ctx.beginPath()
-                                        ctx.arc(cx + 6, cy - 6, 8, 0, Math.PI * 1.2, false)
-                                        ctx.fillStyle = "#F4A261"
-                                        ctx.fill()
-                                        // Кубики льда
-                                        ctx.strokeStyle = "#FFFFFF"
-                                        ctx.lineWidth = 1.2
-                                        ctx.strokeRect(cx - 9, cy - 4, 8, 8)
-                                        ctx.strokeRect(cx - 2, cy + 2, 7, 7)
-                                    }
-                                    ctx.restore()
-                                }
-                            }
-
-                            // Компактная подпись категории внизу медальона
+                            // Ненавязчивый индикатор увеличения по наведению
                             Rectangle {
-                                anchors.left: parent.left
+                                anchors.top: parent.top
                                 anchors.right: parent.right
-                                anchors.bottom: parent.bottom
                                 anchors.margins: 4
+                                width: 18
                                 height: 18
-                                radius: 6
-                                color: Theme.isDark ? Qt.alpha("#12100E", 0.78) : Qt.alpha("#FFFFFF", 0.86)
+                                radius: 9
+                                color: "#BF12100E"
+                                border.width: 1
+                                border.color: Qt.alpha(Theme.accent, 0.65)
+                                opacity: dishThumbMouse.containsMouse ? 1.0 : 0.0
+                                visible: opacity > 0.01
 
-                                Text {
+                                Behavior on opacity { NumberAnimation { duration: 130 } }
+
+                                OIcon {
                                     anchors.centerIn: parent
-                                    text: dishDelegate.dCategory.toUpperCase()
-                                    color: Theme.textSecondary
-                                    font.family: Theme.fontFamily
-                                    font.pixelSize: 8
-                                    font.weight: Font.Bold
-                                    font.letterSpacing: 0.6
+                                    name: "zoom-in"
+                                    size: 10
+                                    iconColor: "#F5EFE6"
                                 }
+                            }
+
+                            ToolTip {
+                                parent: dishThumbBox
+                                visible: dishThumbMouse.containsMouse
+                                delay: 500
+                                timeout: 3500
+                                margins: 8
+                                padding: 7
+
+                                contentItem: Text {
+                                    text: "Открыть фото и состав блюда"
+                                    color: Theme.textPrimary
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: Theme.fontXs
+                                }
+
+                                background: Rectangle {
+                                    color: Theme.surfaceRaised
+                                    border.width: 1
+                                    border.color: Theme.borderStrong
+                                    radius: Theme.rSm
+                                }
+                            }
+
+                            // Кликабельная область миниатюры открывает попап блюда
+                            MouseArea {
+                                id: dishThumbMouse
+                                objectName: "dishThumbBtn_" + dishDelegate.dId
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: dishInfoPopup.openForDish(
+                                    dishDelegate.dId,
+                                    dishDelegate.dName,
+                                    dishDelegate.dCategory,
+                                    dishDelegate.dPriceText,
+                                    dishDelegate.dDesc,
+                                    dishDelegate.dWeight,
+                                    dishDelegate.dCalories,
+                                    dishDelegate.dPrepMin,
+                                    dishDelegate.dRating,
+                                    dishDelegate.dTags,
+                                    dishDelegate.dPhotoUrl)
                             }
                         }
 
@@ -736,7 +654,8 @@ Item {
                                         dishDelegate.dCalories,
                                         dishDelegate.dPrepMin,
                                         dishDelegate.dRating,
-                                        dishDelegate.dTags)
+                                        dishDelegate.dTags,
+                                        dishDelegate.dPhotoUrl)
                                 }
 
                                 OButton {

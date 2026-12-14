@@ -314,12 +314,12 @@ std::vector<DishInfo> SqlDishRepository::getAllDishes(bool includeInactive) cons
     const QString sql = includeInactive
         ? QStringLiteral(
               "SELECT d.id, d.category_id, c.name, c.course, d.name, d.price_minor, "
-              "       d.weight_g, d.kcal, d.prep_min, d.description, d.is_active "
+              "       d.weight_g, d.kcal, d.prep_min, d.description, d.is_active, COALESCE(d.image_path, '') "
               "FROM dishes d JOIN dish_categories c ON d.category_id = c.id "
               "ORDER BY d.id ASC")
         : QStringLiteral(
               "SELECT d.id, d.category_id, c.name, c.course, d.name, d.price_minor, "
-              "       d.weight_g, d.kcal, d.prep_min, d.description, d.is_active "
+              "       d.weight_g, d.kcal, d.prep_min, d.description, d.is_active, COALESCE(d.image_path, '') "
               "FROM dishes d JOIN dish_categories c ON d.category_id = c.id "
               "WHERE d.is_active = 1 "
               "ORDER BY d.id ASC");
@@ -338,7 +338,7 @@ DishInfo SqlDishRepository::getDishById(int id) const {
     QSqlQuery q(db_.connection());
     q.prepare(QStringLiteral(
         "SELECT d.id, d.category_id, c.name, c.course, d.name, d.price_minor, "
-        "       d.weight_g, d.kcal, d.prep_min, d.description, d.is_active "
+        "       d.weight_g, d.kcal, d.prep_min, d.description, d.is_active, COALESCE(d.image_path, '') "
         "FROM dishes d JOIN dish_categories c ON d.category_id = c.id "
         "WHERE d.id = ?"));
     q.addBindValue(id);
@@ -440,8 +440,8 @@ Result<int> SqlDishRepository::addDish(DishInfo& dish) {
 
     QSqlQuery q(db_.connection());
     q.prepare(QStringLiteral(
-        "INSERT INTO dishes (category_id, name, price_minor, weight_g, kcal, prep_min, description, is_active) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, 1)"));
+        "INSERT INTO dishes (category_id, name, price_minor, weight_g, kcal, prep_min, description, image_path, is_active) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)"));
     q.addBindValue(catId);
     q.addBindValue(dish.name.trimmed());
     q.addBindValue(dish.price.minor());
@@ -449,6 +449,7 @@ Result<int> SqlDishRepository::addDish(DishInfo& dish) {
     q.addBindValue(std::max(0, dish.calories));
     q.addBindValue(std::max(1, dish.prepTimeMin));
     q.addBindValue(nonNullStr(dish.description));
+    q.addBindValue(nonNullStr(dish.imagePath));
 
     if (!q.exec()) {
         return Result<int>::err(q.lastError().text());
@@ -482,7 +483,7 @@ StatusResult SqlDishRepository::updateDish(const DishInfo& dish) {
     QSqlQuery q(db_.connection());
     q.prepare(QStringLiteral(
         "UPDATE dishes SET category_id = ?, name = ?, price_minor = ?, weight_g = ?, "
-        "kcal = ?, prep_min = ?, description = ? WHERE id = ?"));
+        "kcal = ?, prep_min = ?, description = ?, image_path = ? WHERE id = ?"));
     q.addBindValue(catId);
     q.addBindValue(dish.name.trimmed());
     q.addBindValue(dish.price.minor());
@@ -490,6 +491,7 @@ StatusResult SqlDishRepository::updateDish(const DishInfo& dish) {
     q.addBindValue(std::max(0, dish.calories));
     q.addBindValue(std::max(1, dish.prepTimeMin));
     q.addBindValue(nonNullStr(dish.description));
+    q.addBindValue(nonNullStr(dish.imagePath));
     q.addBindValue(dish.id);
 
     if (!q.exec() || q.numRowsAffected() == 0) {

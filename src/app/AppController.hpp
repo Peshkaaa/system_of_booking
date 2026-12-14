@@ -409,6 +409,9 @@ public:
                                     const QString& keyword,
                                     double maxPriceMajor);
     Q_INVOKABLE QVariantMap getDishDetails(int dishId) const;
+    Q_INVOKABLE QString resolveDishPhotoUrl(int dishId, const QString& imagePath) const;
+    Q_INVOKABLE QString importDishPhoto(const QString& sourceFileOrUrl);
+    Q_INVOKABLE QVariantList builtInDishPhotoPresets() const;
     Q_INVOKABLE bool saveDish(int dishId,
                               const QString& name,
                               const QString& category,
@@ -417,7 +420,8 @@ public:
                               int calories,
                               int prepTimeMin,
                               const QStringList& tags,
-                              const QString& description);
+                              const QString& description,
+                              const QString& imagePath = QStringLiteral("__KEEP__"));
     Q_INVOKABLE bool deleteDish(int dishId);
 
     // Экран Гостей (CRM)
@@ -537,6 +541,8 @@ private:
     AnalyticsService analyticsService_;
 
     // Настройки и авторизация
+    [[nodiscard]] QString dishPhotosDir() const;
+
     RestaurantSettings restaurantSettings_;
     StaffUser currentStaff_;
     bool isLocked_ = false;

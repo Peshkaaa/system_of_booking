@@ -535,10 +535,10 @@ Item {
                                 }
                             }
 
-                            // Чистый таймлайн курсов подачи на всю ширину экрана
+                            // Чистый таймлайн курсов подачи на всю ширину экрана с авторскими миниатюрами блюд
                             ColumnLayout {
                                 Layout.fillWidth: true
-                                spacing: 6
+                                spacing: 7
 
                                 Repeater {
                                     model: setCard.courses
@@ -562,6 +562,15 @@ Item {
                                                 font.pixelSize: 11
                                                 font.weight: Font.Bold
                                             }
+                                        }
+
+                                        ODishPhoto {
+                                            Layout.preferredWidth: 38
+                                            Layout.preferredHeight: 38
+                                            photoUrl: modelData.photoUrl || ""
+                                            category: modelData.category || ""
+                                            cornerRadius: Theme.rSm
+                                            imageScale: 1.12
                                         }
 
                                         Rectangle {
