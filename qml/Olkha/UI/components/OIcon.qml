@@ -11,7 +11,6 @@ Canvas {
     height: size
     implicitWidth: size
     implicitHeight: size
-    renderStrategy: Canvas.Cooperative
 
     onNameChanged: requestPaint()
     onIconColorChanged: requestPaint()

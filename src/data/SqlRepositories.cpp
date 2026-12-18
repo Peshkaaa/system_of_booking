@@ -24,17 +24,17 @@ SqlTableRepository::SqlTableRepository(Database& db) : db_(db) {}
 
 void SqlTableRepository::applyProportionalSize(TableInfo& t) {
     if (t.shape == QLatin1String("bar")) {
-        t.widthRatio = 0.16;
-        t.heightRatio = 0.19;
+        t.widthRatio = 0.141;
+        t.heightRatio = 0.163;
     } else if (t.shape == QLatin1String("round")) {
-        t.widthRatio = (t.capacity <= 2) ? 0.16 : 0.18;
-        t.heightRatio = 0.20;
+        t.widthRatio = (t.capacity <= 2) ? 0.132 : 0.138;
+        t.heightRatio = (t.capacity <= 2) ? 0.211 : 0.220;
     } else if (t.shape == QLatin1String("booth")) {
-        t.widthRatio = (t.capacity >= 8) ? 0.22 : 0.20;
-        t.heightRatio = (t.capacity >= 8) ? 0.22 : 0.21;
+        t.widthRatio = (t.capacity >= 8) ? 0.213 : 0.180;
+        t.heightRatio = (t.capacity >= 8) ? 0.194 : 0.186;
     } else {
-        t.widthRatio = (t.capacity >= 6) ? 0.21 : ((t.capacity <= 2) ? 0.16 : 0.19);
-        t.heightRatio = (t.capacity >= 6) ? 0.21 : 0.20;
+        t.widthRatio = (t.capacity >= 6) ? 0.195 : ((t.capacity <= 2) ? 0.145 : 0.171);
+        t.heightRatio = (t.capacity >= 6) ? 0.190 : 0.183;
     }
 }
 
@@ -658,6 +658,29 @@ ReservationInfo SqlReservationRepository::getReservationById(int id) const {
     return ReservationInfo{};
 }
 
+ReservationInfo SqlReservationRepository::getReservationByBookingCode(const QString& bookingCode) const {
+    const QString clean = bookingCode.trimmed().toUpper();
+    if (clean.isEmpty()) return ReservationInfo{};
+
+    QSqlQuery q(db_.connection());
+    q.prepare(QStringLiteral(
+        "SELECT r.id, r.booking_code, COALESCE(r.guest_id, 0), r.guest_name, r.guest_phone, "
+        "       r.table_id, t.code, z.name, r.visit_date, r.start_minutes, "
+        "       r.duration_minutes, r.party_size, r.channel, r.status, r.occasion, r.comment "
+        "FROM reservations r "
+        "JOIN dining_tables t ON r.table_id = t.id "
+        "JOIN zones z ON t.zone_id = z.id "
+        "WHERE UPPER(r.booking_code) = ? "
+        "LIMIT 1"));
+    q.addBindValue(clean);
+    if (q.exec() && q.next()) {
+        std::vector<ReservationInfo> single{SqlRow::mapReservation(q)};
+        attachPreordersBatch(single);
+        return single.front();
+    }
+    return ReservationInfo{};
+}
+
 int SqlReservationRepository::ensureGuest(const QString& guestName, const QString& guestPhone) {
     const QString normPhone = PhoneUtils::normalizePhone(guestPhone);
     // Анонимный Walk-in без валидного номера телефона: НЕ засоряем CRM фейковыми записями, возвращаем 0 (NULL в БД)
@@ -878,6 +901,66 @@ StatusResult SqlReservationRepository::updateComment(int reservationId, const QS
     q.addBindValue(reservationId);
     if (!q.exec() || q.numRowsAffected() == 0) {
         return StatusResult::err(QStringLiteral("Не удалось обновить комментарий к брони."));
+    }
+    return StatusResult::ok();
+}
+
+StatusResult SqlReservationRepository::updatePreorder(int reservationId, const std::vector<PreorderItem>& items) {
+    SqlImmediateTransaction tx(db_.connection());
+    if (!tx.isActive()) {
+        return StatusResult::err(QStringLiteral("База данных временно занята."));
+    }
+
+    QSqlQuery curQ(db_.connection());
+    curQ.prepare(QStringLiteral("SELECT status FROM reservations WHERE id = ?"));
+    curQ.addBindValue(reservationId);
+    if (!curQ.exec() || !curQ.next()) {
+        return StatusResult::err(QStringLiteral("Бронирование не найдено."));
+    }
+    const ReservationStatus curSt = statusFromDbString(curQ.value(0).toString());
+    if (curSt != ReservationStatus::Confirmed && curSt != ReservationStatus::Seated) {
+        return StatusResult::err(
+            QStringLiteral("Редактировать предзаказ можно только для подтверждённой брони или гостей за столом."));
+    }
+
+    QSqlQuery delQ(db_.connection());
+    delQ.prepare(QStringLiteral("DELETE FROM reservation_items WHERE reservation_id = ?"));
+    delQ.addBindValue(reservationId);
+    if (!delQ.exec()) {
+        return StatusResult::err(delQ.lastError().text());
+    }
+
+    QMap<int, PreorderItem> mergedItems;
+    for (const auto& item : items) {
+        if (item.quantity <= 0 || item.dishId <= 0) continue;
+        if (mergedItems.contains(item.dishId)) {
+            const qint64 sumQty = static_cast<qint64>(mergedItems[item.dishId].quantity) +
+                                  static_cast<qint64>(item.quantity);
+            mergedItems[item.dishId].quantity = static_cast<int>(std::clamp<qint64>(sumQty, 1, 999));
+            mergedItems[item.dishId].unitPrice = item.unitPrice;
+        } else {
+            PreorderItem copy = item;
+            copy.quantity = std::clamp(copy.quantity, 1, 999);
+            mergedItems[item.dishId] = std::move(copy);
+        }
+    }
+
+    for (auto it = mergedItems.cbegin(); it != mergedItems.cend(); ++it) {
+        QSqlQuery pIns(db_.connection());
+        pIns.prepare(QStringLiteral(
+            "INSERT INTO reservation_items (reservation_id, dish_id, quantity, unit_price_minor) "
+            "VALUES (?, ?, ?, ?)"));
+        pIns.addBindValue(reservationId);
+        pIns.addBindValue(it.value().dishId);
+        pIns.addBindValue(it.value().quantity);
+        pIns.addBindValue(std::max<qint64>(0, it.value().unitPrice.minor()));
+        if (!pIns.exec()) {
+            return StatusResult::err(pIns.lastError().text());
+        }
+    }
+
+    if (!tx.commit()) {
+        return StatusResult::err(db_.connection().lastError().text());
     }
     return StatusResult::ok();
 }
@@ -1481,6 +1564,30 @@ StaffUser SqlStaffRepository::authenticateByPin(const QString& plainPin) const {
                 u.isActive = true;
                 return u;
             }
+        }
+    }
+    return StaffUser{};
+}
+
+StaffUser SqlStaffRepository::authenticateStaffByPin(int staffId, const QString& plainPin) const {
+    if (staffId <= 0) return StaffUser{};
+    const QString cleanPin = plainPin.trimmed();
+    if (cleanPin.size() < 4 || cleanPin.size() > 8) return StaffUser{};
+
+    QSqlQuery q(db_.connection());
+    q.prepare(QStringLiteral(
+        "SELECT id, name, role, pin_salt, pin_hash FROM staff_users WHERE id = ? AND is_active = 1 LIMIT 1"));
+    q.addBindValue(staffId);
+    if (q.exec() && q.next()) {
+        const QString salt = q.value(3).toString();
+        const QString expectedHash = q.value(4).toString();
+        if (Database::verifyPinWithSalt(cleanPin, salt, expectedHash)) {
+            StaffUser u;
+            u.id = q.value(0).toInt();
+            u.name = q.value(1).toString();
+            u.role = staffRoleFromDbString(q.value(2).toString());
+            u.isActive = true;
+            return u;
         }
     }
     return StaffUser{};

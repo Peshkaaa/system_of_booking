@@ -744,6 +744,52 @@ private slots:
         // Защита от переполнения сверх ёмкости V10-M (213 байт)
         QVERIFY(!QrCode::encodeText(QString(214, QLatin1Char('X'))).isValid());
     }
+
+    void testQrPassParserAndAllergyKeywords() {
+        // Полный формат ISO QR-пропуска пречека
+        const ParsedQrPass full = QrPassUtils::parseQrPass(
+            QStringLiteral("OLKHA|BK-1002|2026-10-29|18:00|V1|307.80 BYN"));
+        QVERIFY(full.isQrPass);
+        QCOMPARE(full.bookingCode, QStringLiteral("BK-1002"));
+        QCOMPARE(full.visitDate, QDate(2026, 10, 29));
+        QCOMPARE(full.startTimeText, QStringLiteral("18:00"));
+        QCOMPARE(full.tableCode, QStringLiteral("V1"));
+        QCOMPARE(full.amountText, QStringLiteral("307.80 BYN"));
+
+        // Нижний регистр, пробелы и перевод строки от USB-сканера
+        const ParsedQrPass noisy = QrPassUtils::parseQrPass(
+            QStringLiteral("  olkha|bk-1009|2026-11-05\r\n"));
+        QVERIFY(noisy.isQrPass);
+        QCOMPARE(noisy.bookingCode, QStringLiteral("BK-1009"));
+        QCOMPARE(noisy.visitDate, QDate(2026, 11, 5));
+
+        // Короткий пропуск без даты
+        const ParsedQrPass shortPass = QrPassUtils::parseQrPass(QStringLiteral("OLKHA|BK-1001"));
+        QVERIFY(shortPass.isQrPass);
+        QCOMPARE(shortPass.bookingCode, QStringLiteral("BK-1001"));
+        QVERIFY(!shortPass.visitDate.isValid());
+
+        // Невалидные строки
+        QVERIFY(!QrPassUtils::parseQrPass(QString{}).isQrPass);
+        QVERIFY(!QrPassUtils::parseQrPass(QStringLiteral("BK-1002")).isQrPass);
+        QVERIFY(!QrPassUtils::parseQrPass(QStringLiteral("OLKHA|")).isQrPass);
+        QVERIFY(!QrPassUtils::parseQrPass(QStringLiteral("OLKHA|   |2026-10-29")).isQrPass);
+        QVERIFY(!QrPassUtils::parseQrPass(QStringLiteral("OTHER|BK-1002|2026-10-29")).isQrPass);
+
+        // Детектор ключевых слов аллергии в CRM-профиле гостя
+        QVERIFY(GuestProfile::textHasAllergyKeyword(QStringLiteral("Аллергия на морепродукты")));
+        QVERIFY(GuestProfile::textHasAllergyKeyword(QStringLiteral("Без АРАХИСА!")));
+        QVERIFY(GuestProfile::textHasAllergyKeyword(QStringLiteral("Исключить грецкие орехи")));
+        QVERIFY(GuestProfile::textHasAllergyKeyword(QStringLiteral("Лактозная диета")));
+        QVERIFY(GuestProfile::textHasAllergyKeyword(QStringLiteral("Без глютена")));
+        QVERIFY(GuestProfile::textHasAllergyKeyword(QStringLiteral("Непереносимость молока")));
+        QVERIFY(!GuestProfile::textHasAllergyKeyword(QStringLiteral("Любит столик W1 у окна и белое вино")));
+        QVERIFY(!GuestProfile::textHasAllergyKeyword(QString{}));
+
+        GuestProfile gp;
+        gp.notes = QStringLiteral("Внимание: у спутника аллергия на арахис");
+        QVERIFY(gp.hasAllergyWarning());
+    }
 };
 
 QTEST_MAIN(TestCore)

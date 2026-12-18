@@ -481,6 +481,161 @@ private slots:
         QVERIFY2(restoreOldest.isOk(), qPrintable(restoreOldest.error()));
         QCOMPARE(static_cast<int>(dishRepo.getAllDishes(false).size()), 14);
     }
+
+    void testUpdatePreorderAndResetDemoDataForDate() {
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+        const QString dbPath = tempDir.filePath(QStringLiteral("olkha_boost.db"));
+
+        Database db(QStringLiteral("test_boost_data_conn"));
+        const QDate initialDate(2026, 10, 29);
+        QVERIFY(db.open(dbPath, true, initialDate, false).isOk());
+
+        SqlTableRepository tableRepo(db);
+        SqlDishRepository dishRepo(db);
+        SqlReservationRepository resRepo(db);
+        SqlWaitlistRepository wlRepo(db);
+        SqlReviewRepository revRepo(db);
+        SqlGuestRepository guestRepo(db);
+        SqlStaffRepository staffRepo(db);
+        SqlAuditRepository auditRepo(db);
+
+        AvailabilityService avail(tableRepo, resRepo);
+        TableRecommender tblRec(avail, revRepo);
+        ReservationService resSvc(tableRepo, dishRepo, resRepo, wlRepo, avail, tblRec, &guestRepo);
+
+        // 1. Поиск брони по booking_code (регистронезависимо)
+        const ReservationInfo byCode = resRepo.getReservationByBookingCode(QStringLiteral("bk-1002"));
+        QCOMPARE(byCode.id, 1002);
+        QCOMPARE(byCode.tableCode, QStringLiteral("V1"));
+        QCOMPARE(resRepo.getReservationByBookingCode(QStringLiteral("BK-9999")).id, 0);
+
+        // 2. Прямое обновление предзаказа в репозитории с объединением дубликатов dishId
+        const auto directUpd = resRepo.updatePreorder(1003, {
+            PreorderItem{1, QStringLiteral("Тартар"), Money::fromMinor(3200), 2},
+            PreorderItem{1, QStringLiteral("Тартар"), Money::fromMinor(3200), 3},
+            PreorderItem{7, QStringLiteral("Драники"), Money::fromMinor(3400), 1}
+        });
+        QVERIFY2(directUpd.isOk(), qPrintable(directUpd.error()));
+        const ReservationInfo r1003After = resRepo.getReservationById(1003);
+        QCOMPARE(static_cast<int>(r1003After.preorder.size()), 2);
+        QCOMPARE(r1003After.preorder[0].dishId, 1);
+        QCOMPARE(r1003After.preorder[0].quantity, 5);
+        QCOMPARE(r1003After.preorder[1].dishId, 7);
+        QCOMPARE(r1003After.preorder[1].quantity, 1);
+
+        // 3. ReservationService::updatePreorder фиксирует актуальную цену из БД, объединяет дубликаты и режет стоп-лист
+        const DishInfo steak = dishRepo.getDishById(5);
+        QVERIFY(steak.id == 5 && steak.price.minor() == 7800);
+        const auto svcUpd = resSvc.updatePreorder(1001, {
+            PreorderItem{5, QStringLiteral("Поддельное"), Money::fromMinor(1), 1},
+            PreorderItem{5, QStringLiteral("Поддельное"), Money::fromMinor(2), 2}
+        });
+        QVERIFY2(svcUpd.isOk(), qPrintable(svcUpd.error()));
+        const ReservationInfo r1001After = resRepo.getReservationById(1001);
+        QCOMPARE(static_cast<int>(r1001After.preorder.size()), 1);
+        QCOMPARE(r1001After.preorder.front().quantity, 3);
+        QCOMPARE(r1001After.preorder.front().unitPrice.minor(), 7800);
+        QCOMPARE(r1001After.preorder.front().dishName, steak.name);
+
+        // Очистка предзаказа разрешена
+        QVERIFY(resSvc.updatePreorder(1001, {}).isOk());
+        QVERIFY(resRepo.getReservationById(1001).preorder.empty());
+
+        // Стоп-лист отклоняется
+        QVERIFY(dishRepo.softDeleteDish(3).isOk());
+        QVERIFY(!resSvc.updatePreorder(1001, {PreorderItem{3, QStringLiteral("Суп"), Money::fromMinor(2100), 1}}).isOk());
+
+        // Завершённые и отменённые брони нельзя редактировать
+        QVERIFY(resSvc.changeStatus(1002, ReservationStatus::Completed).isOk());
+        QVERIFY(!resSvc.updatePreorder(1002, {PreorderItem{1, QStringLiteral("Тартар"), Money::fromMinor(3200), 1}}).isOk());
+        QVERIFY(!resRepo.updatePreorder(1002, {PreorderItem{1, QStringLiteral("Тартар"), Money::fromMinor(3200), 1}}).isOk());
+
+        QVERIFY(resSvc.changeStatus(1004, ReservationStatus::Cancelled).isOk());
+        QVERIFY(!resSvc.updatePreorder(1004, {PreorderItem{1, QStringLiteral("Тартар"), Money::fromMinor(3200), 1}}).isOk());
+        QVERIFY(!resSvc.updatePreorder(99999, {}).isOk());
+
+        // 4. Database::resetDemoDataForDate создаёт страховочный бэкап, переносит демо-смену на новую дату,
+        //    восстанавливает меню и сохраняет staff_users и audit_log!
+        QVERIFY(staffRepo.addStaff(QStringLiteral("Дарья С."), StaffRole::Hostess, QStringLiteral("2580")).isOk());
+        QVERIFY(staffRepo.updateStaffPin(1, QStringLiteral("918273")).isOk());
+        auditRepo.appendLog(QStringLiteral("Максим В."), StaffRole::Manager,
+                            QStringLiteral("Тестовое событие"), QStringLiteral("system"),
+                            QStringLiteral("1"), QStringLiteral("До сброса"));
+        const int backupsBefore = db.listBackups().size();
+
+        const QDate freshDate(2026, 12, 20);
+        const auto resetRes = db.resetDemoDataForDate(freshDate);
+        QVERIFY2(resetRes.isOk(), qPrintable(resetRes.error()));
+
+        // Создан страховочный бэкап
+        QVERIFY(db.listBackups().size() >= backupsBefore + 1);
+        // Демо-данные на новой дате, старая дата очищена, все 14 блюд активны
+        QCOMPARE(static_cast<int>(resRepo.getReservationsByDate(initialDate).size()), 0);
+        QCOMPARE(static_cast<int>(resRepo.getReservationsByDate(freshDate).size()), 4);
+        QCOMPARE(static_cast<int>(wlRepo.getWaitlistByDate(freshDate).size()), 1);
+        QCOMPARE(static_cast<int>(dishRepo.getAllDishes(false).size()), 14);
+        QCOMPARE(static_cast<int>(tableRepo.getAllTables().size()), 12);
+        // Нормализация телефонов гостей выполнена
+        QCOMPARE(guestRepo.findGuestByPhone(QStringLiteral("80296551234")).name, QStringLiteral("Алексей Ковалёв"));
+        // Сотрудники, кастомный PIN управляющего и журнал аудита сохранены!
+        QCOMPARE(staffRepo.authenticateByPin(QStringLiteral("918273")).id, 1);
+        QVERIFY(staffRepo.authenticateByPin(QStringLiteral("2580")).id > 0);
+        QVERIFY(!auditRepo.getRecentLogs(10).empty());
+
+        // Целостность внешних ключей после сброса
+        QSqlQuery fkCheck(db.connection());
+        QVERIFY(fkCheck.exec(QStringLiteral("PRAGMA foreign_key_check;")));
+        QVERIFY(!fkCheck.next());
+    }
+
+    void testLegacyV3FloorLayoutAutoUpgradePreservesCustomLayout() {
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+        const QString dbPath = tempDir.filePath(QStringLiteral("legacy_v3.sqlite3"));
+
+        {
+            Database db(QStringLiteral("test_legacy_v3_seed"));
+            QVERIFY(db.open(dbPath, true, QDate(2026, 10, 29), false).isOk());
+            QCOMPARE(db.schemaVersion(), 3);
+
+            // Имитируем старые координаты v2/v3 до архитектурной полировки
+            QVERIFY(db.executeSqlScript(QStringLiteral(
+                "UPDATE dining_tables SET plan_x = 0.14, plan_y = 0.52, width_ratio = 0.19, height_ratio = 0.20 WHERE id = 5;"
+                "UPDATE dining_tables SET plan_x = 0.14, plan_y = 0.84, width_ratio = 0.20, height_ratio = 0.21 WHERE id = 9;"
+                "UPDATE dining_tables SET plan_x = 0.62, plan_y = 0.84, width_ratio = 0.19, height_ratio = 0.20 WHERE id = 11;"
+                "UPDATE dining_tables SET plan_x = 0.87, plan_y = 0.84, width_ratio = 0.16, height_ratio = 0.19 WHERE id = 12;")).isOk());
+            db.close();
+        }
+
+        // Повторное открытие должно неразрушающе перенести 12 базовых столов в новую планировку, сохранив схему v3
+        {
+            Database db(QStringLiteral("test_legacy_v3_reopen"));
+            QVERIFY(db.open(dbPath, true, QDate(2026, 10, 29), false).isOk());
+            QCOMPARE(db.schemaVersion(), 3);
+            SqlTableRepository tableRepo(db);
+            const TableInfo m1 = tableRepo.getTableById(5);
+            const TableInfo v1 = tableRepo.getTableById(9);
+            const TableInfo m4 = tableRepo.getTableById(11);
+            const TableInfo b2 = tableRepo.getTableById(12);
+            QVERIFY(qAbs(m1.planX - 0.365) < 0.002);
+            QVERIFY(qAbs(v1.planX - 0.138) < 0.002);
+            QVERIFY(qAbs(m4.planX - 0.112) < 0.002 && qAbs(m4.planY - 0.506) < 0.002);
+            QVERIFY(qAbs(b2.planX - 0.854) < 0.002 && qAbs(b2.planY - 0.703) < 0.002);
+
+            // Пользовательская расстановка (после перемещения в Конструкторе) НЕ перезаписывается!
+            QVERIFY(tableRepo.updateTablePosition(5, 0.48, 0.47).isOk());
+            db.close();
+        }
+
+        {
+            Database db(QStringLiteral("test_legacy_v3_custom"));
+            QVERIFY(db.open(dbPath, true, QDate(2026, 10, 29), false).isOk());
+            SqlTableRepository tableRepo(db);
+            const TableInfo m1 = tableRepo.getTableById(5);
+            QVERIFY(qAbs(m1.planX - 0.48) < 0.002 && qAbs(m1.planY - 0.47) < 0.002);
+        }
+    }
 };
 
 QTEST_MAIN(TestData)

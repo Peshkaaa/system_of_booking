@@ -42,6 +42,8 @@ public:
 
     [[nodiscard]] StatusResult updateComment(int reservationId, const QString& newComment);
 
+    [[nodiscard]] StatusResult updatePreorder(int reservationId, const std::vector<PreorderItem>& items);
+
     [[nodiscard]] Result<CreatedReservation> seatFromWaitlist(int waitlistId, int preferredTableId = 0);
 
 private:

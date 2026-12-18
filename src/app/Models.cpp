@@ -410,6 +410,13 @@ QVariant ReservationListModel::data(const QModelIndex& index, int role) const {
             const Money total = PricingService::calculatePreorderTotal(r.preorder, r.channel);
             return QString("%1 (%2)").arg(parts.join(QStringLiteral(", ")), total.format());
         }
+        case PreorderCountRole: {
+            int count = 0;
+            for (const auto& item : r.preorder) {
+                count += item.quantity;
+            }
+            return count;
+        }
         case TotalAmountTextRole: {
             const Money fact = PricingService::calculateFactBookingRevenue(r, tbl);
             return fact.isPositive() ? fact.format() : QStringLiteral("По меню");
@@ -419,7 +426,14 @@ QVariant ReservationListModel::data(const QModelIndex& index, int role) const {
         case CanCancelRole:       return canTransitionStatus(r.status, ReservationStatus::Cancelled) && r.status != ReservationStatus::Cancelled;
         case CanRescheduleRole:   return r.status == ReservationStatus::Confirmed || r.status == ReservationStatus::Seated;
         case CanMarkNoShowRole:   return r.status == ReservationStatus::Confirmed;
+        case CanEditPreorderRole: return r.status == ReservationStatus::Confirmed || r.status == ReservationStatus::Seated;
         case IsOverdueRole:       return isReservationLateToday(r);
+        case GuestIsVipRole:      return guestForReservation(r).isVip;
+        case GuestNotesRole:      return guestForReservation(r).notes;
+        case GuestHasAllergyRole: {
+            const GuestProfile gp = guestForReservation(r);
+            return gp.hasAllergyWarning() || GuestProfile::textHasAllergyKeyword(r.comment);
+        }
     }
     return QVariant{};
 }
@@ -445,20 +459,46 @@ QHash<int, QByteArray> ReservationListModel::roleNames() const {
         {OccasionRole,        "occasion"},
         {CommentRole,         "comment"},
         {PreorderSummaryRole, "preorderSummary"},
+        {PreorderCountRole,   "preorderCount"},
         {TotalAmountTextRole, "totalAmountText"},
         {CanCheckInRole,      "canCheckIn"},
         {CanCheckOutRole,     "canCheckOut"},
         {CanCancelRole,       "canCancel"},
         {CanRescheduleRole,   "canReschedule"},
         {CanMarkNoShowRole,   "canMarkNoShow"},
-        {IsOverdueRole,       "isOverdue"}
+        {CanEditPreorderRole, "canEditPreorder"},
+        {IsOverdueRole,       "isOverdue"},
+        {GuestIsVipRole,      "guestIsVip"},
+        {GuestNotesRole,      "guestNotes"},
+        {GuestHasAllergyRole, "guestHasAllergy"}
     };
 }
 
+GuestProfile ReservationListModel::guestForReservation(const ReservationInfo& r) const {
+    if (r.guestId > 0) {
+        const auto it = guestsById_.constFind(r.guestId);
+        if (it != guestsById_.constEnd()) {
+            return it.value();
+        }
+    }
+    const QString norm = PhoneUtils::normalizePhone(r.guestPhone);
+    if (!norm.isEmpty()) {
+        const auto pit = guestsByPhone_.constFind(norm);
+        if (pit != guestsByPhone_.constEnd()) {
+            return pit.value();
+        }
+    }
+    return GuestProfile{};
+}
+
 void ReservationListModel::setReservations(std::vector<ReservationInfo> allReservations,
-                                           const QMap<int, TableInfo>& tablesById) {
+                                           const QMap<int, TableInfo>& tablesById,
+                                           const QMap<int, GuestProfile>& guestsById,
+                                           const QMap<QString, GuestProfile>& guestsByPhone) {
     all_ = std::move(allReservations);
     tablesById_ = tablesById;
+    guestsById_ = guestsById;
+    guestsByPhone_ = guestsByPhone;
     rebuildFiltered();
 }
 
@@ -474,7 +514,28 @@ void ReservationListModel::setFilters(const QString& searchKeyword,
 void ReservationListModel::rebuildFiltered() {
     beginResetModel();
     filtered_.clear();
+    const ParsedQrPass parsedQr = QrPassUtils::parseQrPass(searchKeyword_);
     const QString normPhoneSearch = PhoneUtils::normalizePhone(searchKeyword_);
+
+    if (parsedQr.isQrPass) {
+        // При сканировании ISO QR-пропуска всегда показываем точную бронь первым результатом,
+        // независимо от ранее выбранных фильтров статуса/канала
+        std::vector<ReservationInfo> partialMatches;
+        for (const auto& r : all_) {
+            if (r.bookingCode.compare(parsedQr.bookingCode, Qt::CaseInsensitive) == 0) {
+                filtered_.push_back(r);
+            } else if (r.bookingCode.contains(parsedQr.bookingCode, Qt::CaseInsensitive)) {
+                partialMatches.push_back(r);
+            }
+        }
+        if (filtered_.empty()) {
+            filtered_ = std::move(partialMatches);
+        }
+        endResetModel();
+        emit countChanged();
+        return;
+    }
+
     for (const auto& r : all_) {
         if (!statusFilter_.isEmpty() && statusFilter_ != QStringLiteral("all")) {
             if (statusToDbString(r.status) != statusFilter_) continue;
@@ -582,12 +643,15 @@ QVariant PreorderCartModel::data(const QModelIndex& index, int role) const {
         return QVariant{};
     }
     const auto& item = items_[static_cast<size_t>(index.row())];
+    const auto meta = dishMeta_.value(item.dishId);
     switch (role) {
         case DishIdRole:        return item.dishId;
         case DishNameRole:      return item.dishName;
         case UnitPriceTextRole: return item.unitPrice.format();
         case QuantityRole:      return item.quantity;
         case LineTotalTextRole: return item.lineTotal().format();
+        case CategoryRole:      return meta.category;
+        case PhotoUrlRole:      return DishPhotoUtils::resolvePhotoUrl(item.dishId, meta.imagePath, customPhotosDir_);
     }
     return QVariant{};
 }
@@ -598,8 +662,14 @@ QHash<int, QByteArray> PreorderCartModel::roleNames() const {
         {DishNameRole,      "dishName"},
         {UnitPriceTextRole, "unitPriceText"},
         {QuantityRole,      "quantity"},
-        {LineTotalTextRole, "lineTotalText"}
+        {LineTotalTextRole, "lineTotalText"},
+        {CategoryRole,      "category"},
+        {PhotoUrlRole,      "photoUrl"}
     };
+}
+
+void PreorderCartModel::setCustomPhotosDir(const QString& dirPath) {
+    customPhotosDir_ = dirPath;
 }
 
 void PreorderCartModel::setIsOnline(bool online) {
@@ -638,16 +708,25 @@ QString PreorderCartModel::finalTotalText() const {
     return PricingService::calculatePreorderTotal(items_, ch).format();
 }
 
-void PreorderCartModel::addDish(int dishId, const QString& dishName, qint64 unitPriceMinor, int quantity) {
+void PreorderCartModel::addDish(int dishId,
+                                const QString& dishName,
+                                qint64 unitPriceMinor,
+                                int quantity,
+                                const QString& category,
+                                const QString& imagePath) {
     if (locked_ || dishId <= 0 || quantity <= 0) return;
     const qint64 safePriceMinor = std::max<qint64>(0, unitPriceMinor);
     const int safeQty = std::clamp(quantity, 1, 99);
+
+    auto& meta = dishMeta_[dishId];
+    if (!category.isEmpty()) meta.category = category;
+    if (!imagePath.isEmpty()) meta.imagePath = imagePath;
 
     for (size_t i = 0; i < items_.size(); ++i) {
         if (items_[i].dishId == dishId) {
             items_[i].quantity = std::min(99, items_[i].quantity + safeQty);
             emit dataChanged(index(static_cast<int>(i)), index(static_cast<int>(i)),
-                             {QuantityRole, LineTotalTextRole});
+                             {QuantityRole, LineTotalTextRole, CategoryRole, PhotoUrlRole});
             emit cartChanged();
             return;
         }
@@ -679,9 +758,11 @@ void PreorderCartModel::changeQuantityAt(int row, int delta) {
 
 void PreorderCartModel::removeAt(int row) {
     if (locked_ || row < 0 || row >= static_cast<int>(items_.size())) return;
+    const int removedDishId = items_[static_cast<size_t>(row)].dishId;
     beginRemoveRows(QModelIndex(), row, row);
     items_.erase(items_.begin() + row);
     endRemoveRows();
+    dishMeta_.remove(removedDishId);
     emit cartChanged();
 }
 
@@ -694,11 +775,13 @@ void PreorderCartModel::forceClear() {
     if (items_.empty()) return;
     beginResetModel();
     items_.clear();
+    dishMeta_.clear();
     endResetModel();
     emit cartChanged();
 }
 
 void PreorderCartModel::removeByDishId(int dishId) {
+    dishMeta_.remove(dishId);
     for (int i = static_cast<int>(items_.size()) - 1; i >= 0; --i) {
         if (items_[static_cast<size_t>(i)].dishId == dishId) {
             beginRemoveRows(QModelIndex(), i, i);
@@ -709,14 +792,23 @@ void PreorderCartModel::removeByDishId(int dishId) {
     }
 }
 
-void PreorderCartModel::updateDishInfo(int dishId, const QString& dishName, qint64 unitPriceMinor) {
+void PreorderCartModel::updateDishInfo(int dishId,
+                                       const QString& dishName,
+                                       qint64 unitPriceMinor,
+                                       const QString& category,
+                                       const QString& imagePath) {
     const qint64 safePriceMinor = std::max<qint64>(0, unitPriceMinor);
+    if (dishMeta_.contains(dishId) || !category.isEmpty() || imagePath != QLatin1String("__KEEP__")) {
+        auto& meta = dishMeta_[dishId];
+        if (!category.isEmpty()) meta.category = category;
+        if (imagePath != QLatin1String("__KEEP__")) meta.imagePath = imagePath;
+    }
     for (size_t i = 0; i < items_.size(); ++i) {
         if (items_[i].dishId == dishId) {
             items_[i].dishName = dishName;
             items_[i].unitPrice = Money::fromMinor(safePriceMinor);
             emit dataChanged(index(static_cast<int>(i)), index(static_cast<int>(i)),
-                             {DishNameRole, UnitPriceTextRole, LineTotalTextRole});
+                             {DishNameRole, UnitPriceTextRole, LineTotalTextRole, CategoryRole, PhotoUrlRole});
             emit cartChanged();
         }
     }
@@ -1362,6 +1454,41 @@ void StaffListModel::setStaff(std::vector<StaffUser> staff) {
     staff_ = std::move(staff);
     endResetModel();
     emit countChanged();
+}
+
+QVariantMap StaffListModel::preferredActiveStaff(int preferredId) const {
+    const StaffUser* chosen = nullptr;
+    if (preferredId > 0) {
+        for (const auto& s : staff_) {
+            if (s.isActive && s.id == preferredId) {
+                chosen = &s;
+                break;
+            }
+        }
+    }
+    if (!chosen) {
+        for (const auto& s : staff_) {
+            if (s.isActive) {
+                chosen = &s;
+                break;
+            }
+        }
+    }
+    QVariantMap m;
+    if (chosen) {
+        m[QStringLiteral("found")] = true;
+        m[QStringLiteral("staffId")] = chosen->id;
+        m[QStringLiteral("name")] = chosen->name;
+        m[QStringLiteral("role")] = staffRoleToDbString(chosen->role);
+        m[QStringLiteral("roleLabel")] = staffRoleToRussianLabel(chosen->role);
+    } else {
+        m[QStringLiteral("found")] = false;
+        m[QStringLiteral("staffId")] = 0;
+        m[QStringLiteral("name")] = QString{};
+        m[QStringLiteral("role")] = QString{};
+        m[QStringLiteral("roleLabel")] = QString{};
+    }
+    return m;
 }
 
 // ============================================================================

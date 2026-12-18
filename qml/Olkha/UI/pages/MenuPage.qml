@@ -310,6 +310,15 @@ Item {
                 dishInfoPopup.close()
             }
         }
+        function onFiltersReset() {
+            root.selectedCategory = "Все категории"
+            root.selectedTag = "Все теги"
+            root.maxPriceFilter = 0
+            menuSearchField.text = ""
+            dishEditor.close()
+            deleteDishConfirm.close()
+            dishInfoPopup.close()
+        }
     }
 
     OCard {
@@ -375,6 +384,7 @@ Item {
 
             OTextField {
                 id: menuSearchField
+                objectName: "menuSearchField"
                 Layout.alignment: Qt.AlignTop
                 Layout.preferredWidth: 215
                 Layout.minimumWidth: 130
@@ -497,27 +507,12 @@ Item {
                                 }
                             }
 
-                            ToolTip {
+                            OToolTip {
                                 parent: dishThumbBox
                                 visible: dishThumbMouse.containsMouse
                                 delay: 500
                                 timeout: 3500
-                                margins: 8
-                                padding: 7
-
-                                contentItem: Text {
-                                    text: "Открыть фото и состав блюда"
-                                    color: Theme.textPrimary
-                                    font.family: Theme.fontFamily
-                                    font.pixelSize: Theme.fontXs
-                                }
-
-                                background: Rectangle {
-                                    color: Theme.surfaceRaised
-                                    border.width: 1
-                                    border.color: Theme.borderStrong
-                                    radius: Theme.rSm
-                                }
+                                text: "Открыть фото и состав блюда"
                             }
 
                             // Кликабельная область миниатюры открывает попап блюда

@@ -135,6 +135,15 @@ Item {
                 guestReceiptDialog.close()
             }
         }
+        function onFiltersReset() {
+            root.activeFilterMode = "all"
+            searchField.text = ""
+            root.startNewGuest()
+            guestReceiptDialog.close()
+            if (root.visible) {
+                Qt.callLater(root.selectFirstGuestIfAvailable)
+            }
+        }
     }
 
     ReceiptDialog {
@@ -203,6 +212,7 @@ Item {
 
                 OTextField {
                     id: searchField
+                    objectName: "guestsSearchField"
                     Layout.fillWidth: true
                     placeholderText: "Поиск по имени, телефону (+375), аллергии или заметке..."
                     onTextChanged: root.applyFilters()

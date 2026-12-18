@@ -71,6 +71,8 @@ int main(int argc, char* argv[]) {
         QCoreApplication::processEvents();
         QTest::qWait(260);
         QCoreApplication::processEvents();
+        QTest::qWait(90);
+        QCoreApplication::processEvents();
 
         const QImage img = window->grabWindow();
         const QString fullPath = QDir(outDir).filePath(fileName);
@@ -89,12 +91,33 @@ int main(int argc, char* argv[]) {
     (void)controller.loginWithPin(QStringLiteral("0000"));
     controller.dismissToast();
 
-    // 2. Пропорциональный 2D-план зала + активная карточка занятого VIP-стола #9 [V1]
+    // 2. Пропорциональный 2D-план зала + активная карточка занятого VIP-стола #9 [V1] (кнопки с подписями + бейдж VIP)
     controller.setCurrentPage(0);
     controller.setFloorViewMode(0);
     controller.setFloorEditMode(false);
+    controller.setFloorExpandedMode(false);
     controller.setSelectedTableId(9);
     capture(QStringLiteral("02_floor_2d_dark_wide.png"), 1460, 900);
+
+    // 2г. Развёрнутый режим 2D-зала (скрыты 4 KPI и правая панель) + выдвижная шторка TableCard
+    controller.setFloorExpandedMode(true);
+    capture(QStringLiteral("02d_floor_expanded_dark_wide.png"), 1460, 900);
+    if (auto* floorObj = window->findChild<QObject*>(QStringLiteral("floorPageView"))) {
+        floorObj->setProperty("drawerOpen", true);
+        capture(QStringLiteral("02e_floor_expanded_drawer_dark_wide.png"), 1460, 900);
+        floorObj->setProperty("drawerOpen", false);
+    }
+    controller.setFloorExpandedMode(false);
+
+    // 2б. 2D-план зала + активная карточка стола #3 [T1] с бейджем «⚠ Аллергия» и окном дозаказа блюд
+    controller.setSelectedTableId(3);
+    capture(QStringLiteral("02b_floor_2d_allergy_badge.png"), 1460, 900);
+
+    if (auto* floorObj = window->findChild<QObject*>(QStringLiteral("floorPageView"))) {
+        QMetaObject::invokeMethod(floorObj, "openPreorderEditor", Q_ARG(QVariant, 1002));
+        capture(QStringLiteral("02c_preorder_editor_dialog.png"), 1460, 900);
+        QMetaObject::invokeMethod(floorObj, "closePreorderEditor");
+    }
 
     // 3. 2D-план зала + карточка свободного стола #2 [W2] с мгновенной посадкой
     controller.setSelectedTableId(2);
@@ -116,9 +139,18 @@ int main(int argc, char* argv[]) {
     capture(QStringLiteral("06_floor_2d_light_wide.png"), 1460, 900);
     controller.setIsDarkTheme(true);
 
-    // 7. Запись и Хостес
+    // 7. Запись и Хостес (разгруженный журнал без 4 KPI + поповер подробностей «?» + заполненная корзина)
     controller.setCurrentPage(1);
     capture(QStringLiteral("07_booking_crm_dark_wide.png"), 1460, 900);
+    if (auto* bookingObj = window->findChild<QObject*>(QStringLiteral("bookingPageView"))) {
+        QMetaObject::invokeMethod(bookingObj, "openReservationInfo", Q_ARG(QVariant, 1002));
+        capture(QStringLiteral("07c_booking_info_popup.png"), 1460, 900);
+        QMetaObject::invokeMethod(bookingObj, "closeReservationInfo");
+    }
+    controller.addDishByIdToCart(1, 2);
+    controller.addDishByIdToCart(5, 1);
+    capture(QStringLiteral("07b_booking_cart_populated_wide.png"), 1460, 900);
+    controller.preorderCartModel()->clear();
 
     // 8. Умные рекомендации (вкладка 0: столы, вкладка 1: сомелье)
     controller.setCurrentPage(2);
@@ -196,6 +228,10 @@ int main(int argc, char* argv[]) {
     controller.setCurrentPage(0);
     controller.setSelectedTableId(2);
     capture(QStringLiteral("13_floor_1280x800_collapsed.png"), 1280, 800);
+    capture(QStringLiteral("13b_floor_1000x620_min.png"), 1000, 620);
+
+    controller.setCurrentPage(1);
+    capture(QStringLiteral("13c_booking_1000x620_min.png"), 1000, 620);
 
     controller.setCurrentPage(4);
     capture(QStringLiteral("14_guests_1280x800_collapsed.png"), 1280, 800);
@@ -217,6 +253,16 @@ int main(int argc, char* argv[]) {
     controller.setCurrentPage(0);
     controller.setFloorViewMode(1);
     capture(QStringLiteral("19_overnight_gantt.png"), 1460, 900);
+
+    // 1б. Экран блокировки PIN с активным баннером обратного отсчёта (после 5 неверных попыток)
+    controller.setCurrentPage(0);
+    controller.setFloorViewMode(0);
+    controller.setIsDarkTheme(true);
+    controller.lockTerminal();
+    for (int i = 0; i < 5; ++i) {
+        (void)controller.loginStaffWithPin(1, QStringLiteral("9999"));
+    }
+    capture(QStringLiteral("01b_pin_lockout_banner.png"), 1460, 900);
 
     return 0;
 }

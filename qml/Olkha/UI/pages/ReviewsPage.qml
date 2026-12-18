@@ -66,6 +66,19 @@ Item {
                 deleteReviewConfirm.close()
             }
         }
+        function onFiltersReset() {
+            root.pendingTableFilterId = -1
+            filterTableCombo.currentIndex = 0
+            filterDishCombo.currentIndex = 0
+            revAuthorField.text = ""
+            revCommentField.text = ""
+            revRatingSpin.value = 5
+            newRevTableCombo.currentIndex = 0
+            newRevDishCombo.currentIndex = 0
+            replyDialog.close()
+            analyticsReportDialog.close()
+            deleteReviewConfirm.close()
+        }
     }
 
     CommentDialog {
@@ -232,6 +245,7 @@ Item {
 
                     OComboBox {
                         id: filterDishCombo
+                        objectName: "filterDishCombo"
                         Layout.fillWidth: true
                         model: root.dishFilterOptions
                         textRole: "label"

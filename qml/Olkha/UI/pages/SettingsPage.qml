@@ -69,10 +69,15 @@ Item {
                 restoreBackupConfirm.close()
             }
         }
+        function onFiltersReset() {
+            auditSearchField.text = ""
+            pinChangePopup.close()
+        }
     }
 
     ConfirmDialog {
         id: restoreBackupConfirm
+        objectName: "settingsConfirmDialog"
     }
 
     // Модальное окно смены PIN-кода сотрудника
@@ -409,7 +414,7 @@ Item {
 
                                 Text {
                                     Layout.fillWidth: true
-                                    text: "База данных защищена • схема v" + (root.appController ? root.appController.dbSchemaVersion : 2)
+                                    text: "База данных защищена • схема v" + (root.appController ? root.appController.dbSchemaVersion : 3)
                                           + " (журнал WAL и контроль целостности)"
                                     color: Theme.statusFree
                                     font.family: Theme.fontFamily
@@ -437,13 +442,33 @@ Item {
                             onClicked: if (root.appController) root.appController.createManualBackup()
                         }
 
+                        OButton {
+                            objectName: "resetDemoDataBtn"
+                            Layout.fillWidth: true
+                            variant: "secondary"
+                            iconName: "refresh"
+                            text: "Обновить демо-данные на сегодня"
+                            tooltipText: "Создать страховочный бэкап и пересоздать свежую демо-смену на сегодняшнюю дату"
+                            onClicked: {
+                                restoreBackupConfirm.openConfirm(
+                                    "Обновить демо-данные на сегодня?",
+                                    "Текущие бронирования, гости, отзывы и правки меню будут заменены свежей демо-сменой на сегодняшнюю дату. Сотрудники, PIN-коды и журнал аудита сохранятся, а перед сбросом автоматически создастся страховочная резервная копия.",
+                                    "Обновить на сегодня",
+                                    true,
+                                    function() {
+                                        if (root.appController) root.appController.resetDemoDataToToday()
+                                    })
+                            }
+                        }
+
                         Text {
                             Layout.fillWidth: true
-                            text: "Сохранённые снимки базы (хранятся последние 7 копий):"
+                            text: "Сохранённые снимки базы (до 7 копий, со страховочными — до 10):"
                             color: Theme.textSecondary
                             font.family: Theme.fontFamily
                             font.pixelSize: Theme.fontXs
                             font.weight: Font.DemiBold
+                            wrapMode: Text.WordWrap
                         }
 
                         ListView {
@@ -804,6 +829,7 @@ Item {
 
                         OTextField {
                             id: auditSearchField
+                            objectName: "auditSearchField"
                             Layout.preferredWidth: 300
                             Layout.minimumWidth: 180
                             placeholderText: "Фильтр по сотруднику, действию, объекту..."

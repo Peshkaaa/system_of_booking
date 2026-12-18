@@ -115,11 +115,15 @@ Item {
                                     id: barMouse
                                     anchors.fill: parent
                                     hoverEnabled: true
-                                    ToolTip.visible: containsMouse
-                                    ToolTip.delay: 150
-                                    ToolTip.text: (model.hour >= 24 ? (model.hourText + " (+1)") : model.hourText)
-                                                  + " • занято " + model.occupiedCount + " из " + model.totalTables
-                                                  + " (" + model.loadPercent + "%)" + (barCol.isPeak ? " • Пиковый час" : "")
+
+                                    OToolTip {
+                                        parent: barMouse
+                                        visible: barMouse.containsMouse
+                                        delay: 150
+                                        text: (model.hour >= 24 ? (model.hourText + " (+1)") : model.hourText)
+                                              + " • занято " + model.occupiedCount + " из " + model.totalTables
+                                              + " (" + model.loadPercent + "%)" + (barCol.isPeak ? " • Пиковый час" : "")
+                                    }
                                 }
                             }
                         }

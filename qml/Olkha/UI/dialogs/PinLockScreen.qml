@@ -6,14 +6,22 @@ import Olkha.UI
 
 Rectangle {
     id: root
+    objectName: "pinLockScreen"
     property var appController: null
     property string enteredPin: ""
     property bool showFirstRunHint: false
-    property string selectedStaffHint: ""
+    property int selectedStaffId: 0
+    property string selectedStaffName: ""
+    property string selectedStaffRole: ""
+    property string selectedStaffRoleLabel: ""
     property string liveClockText: Qt.formatTime(new Date(), "hh:mm")
     property string liveDateText: Qt.formatDate(new Date(), "dd.MM.yyyy")
 
     readonly property bool wideTerminal: width >= 860
+    readonly property int lockoutSecs: appController ? appController.pinLockoutSecondsRemaining : 0
+    readonly property bool isPinLockedOut: lockoutSecs > 0
+    readonly property string pinErrMsg: appController ? appController.pinErrorMessage : ""
+    readonly property bool canSubmit: !isPinLockedOut && selectedStaffId > 0 && enteredPin.length >= 4 && enteredPin.length <= 8
 
     // Глубокая полупрозрачная вуаль поверх размытого через MultiEffect зала
     color: Theme.isDark ? Qt.alpha("#0A0908", 0.64) : Qt.alpha("#EDE5D8", 0.58)
@@ -31,13 +39,65 @@ Rectangle {
         }
     }
 
+    function ensureSelectedStaff(preferCurrentStaff) {
+        if (!appController || !appController.staffModel) return
+        var prefId = preferCurrentStaff ? appController.currentStaffId : selectedStaffId
+        if (prefId <= 0) prefId = appController.currentStaffId
+        var info = appController.staffModel.preferredActiveStaff(prefId)
+        if (info && info.found) {
+            selectedStaffId = info.staffId
+            selectedStaffName = info.name
+            selectedStaffRole = info.role
+            selectedStaffRoleLabel = info.roleLabel
+        } else {
+            selectedStaffId = 0
+            selectedStaffName = ""
+            selectedStaffRole = ""
+            selectedStaffRoleLabel = ""
+        }
+    }
+
+    function selectStaffProfile(sId, sName, sRole, sRoleLabel) {
+        selectedStaffId = sId
+        selectedStaffName = sName
+        selectedStaffRole = sRole
+        selectedStaffRoleLabel = sRoleLabel
+        enteredPin = ""
+        if (appController) {
+            appController.clearPinError()
+        }
+        forceActiveFocus()
+    }
+
+    function formatCountdown(totalSecs) {
+        var s = Math.max(0, Math.floor(totalSecs))
+        var mm = Math.floor(s / 60)
+        var ss = s % 60
+        return String(mm).padStart(2, "0") + ":" + String(ss).padStart(2, "0")
+    }
+
+    Component.onCompleted: {
+        ensureSelectedStaff(true)
+        if (visible) {
+            Qt.callLater(function() {
+                if (root.visible) root.forceActiveFocus()
+            })
+        }
+    }
+
     onVisibleChanged: {
         if (visible) {
             enteredPin = ""
             showFirstRunHint = false
-            selectedStaffHint = ""
+            ensureSelectedStaff(true)
             forceActiveFocus()
         }
+    }
+
+    Connections {
+        target: root.appController ? root.appController.staffModel : null
+        function onCountChanged() { root.ensureSelectedStaff(false) }
+        function onModelReset() { root.ensureSelectedStaff(false) }
     }
 
     function initialsFor(fullName) {
@@ -50,47 +110,66 @@ Rectangle {
     }
 
     function appendDigit(d) {
-        if (enteredPin.length >= 8) return
-        enteredPin += d
-        if (appController && enteredPin.length >= 4) {
-            if (appController.trySilentPinLogin(enteredPin, selectedStaffHint)) {
-                enteredPin = ""
-                showFirstRunHint = false
-                selectedStaffHint = ""
-            }
+        if (isPinLockedOut || enteredPin.length >= 8) return
+        if (appController) {
+            appController.clearPinError()
         }
+        enteredPin += d
     }
 
     function backspacePin() {
+        if (isPinLockedOut) return
         if (enteredPin.length > 0) {
             enteredPin = enteredPin.slice(0, enteredPin.length - 1)
         }
     }
 
     function submitPin() {
-        if (!appController || enteredPin.length < 4) {
+        if (isPinLockedOut) {
             shakeAnim.restart()
             return
         }
-        var ok = appController.loginWithPin(enteredPin)
+        if (!appController || selectedStaffId <= 0 || enteredPin.length < 4 || enteredPin.length > 8) {
+            shakeAnim.restart()
+            return
+        }
+        var ok = appController.loginStaffWithPin(selectedStaffId, enteredPin)
         if (!ok) {
             enteredPin = ""
             shakeAnim.restart()
         } else {
             enteredPin = ""
             showFirstRunHint = false
-            selectedStaffHint = ""
         }
     }
 
     Keys.onPressed: function(event) {
-        if (event.key >= Qt.Key_0 && event.key <= Qt.Key_9) {
+        if (event.modifiers & (Qt.AltModifier | Qt.ControlModifier | Qt.MetaModifier)) {
+            return
+        }
+        var isDigit = (event.key >= Qt.Key_0 && event.key <= Qt.Key_9)
+        var isSubmit = (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+        var isClear = (event.key === Qt.Key_Backspace || event.key === Qt.Key_Delete || event.key === Qt.Key_Escape)
+
+        if (root.isPinLockedOut) {
+            if (isDigit || isSubmit || isClear) {
+                if (isDigit || isSubmit) {
+                    shakeAnim.restart()
+                }
+                event.accepted = true
+            }
+            return
+        }
+        if (isDigit) {
             appendDigit(String.fromCharCode(event.key))
             event.accepted = true
         } else if (event.key === Qt.Key_Backspace) {
             backspacePin()
             event.accepted = true
-        } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+        } else if (event.key === Qt.Key_Escape || event.key === Qt.Key_Delete) {
+            enteredPin = ""
+            event.accepted = true
+        } else if (isSubmit) {
             submitPin()
             event.accepted = true
         }
@@ -116,16 +195,20 @@ Rectangle {
     Rectangle {
         id: loginCard
         z: 1
-        width: root.wideTerminal ? Math.min(760, root.width - 48) : 396
-        implicitHeight: Math.max(root.wideTerminal ? 456 : 0, mainRow.implicitHeight + Theme.s6 * 2)
+        width: root.wideTerminal ? Math.min(780, root.width - 48) : Math.min(410, root.width - 32)
+        implicitHeight: Math.min(
+            Math.max(420, root.height - 20),
+            Math.max(root.wideTerminal ? 476 : 0, mainRow.implicitHeight + Theme.s6 * 2))
         anchors.centerIn: parent
         radius: 22
         color: Theme.isDark ? Qt.alpha("#1B1815", 0.95) : Qt.alpha("#FFFFFF", 0.96)
         border.width: 1
-        border.color: Theme.isDark ? Qt.alpha(Theme.accent, 0.42) : Theme.borderStrong
+        border.color: root.isPinLockedOut
+            ? Theme.statusSeated
+            : (Theme.isDark ? Qt.alpha(Theme.accent, 0.42) : Theme.borderStrong)
         clip: true
 
-        // Мягкое тёплое атмосферное свечение внутри терминала (строго внутри скруглённых границ, без выхода наружу)
+        // Мягкое тёплое атмосферное свечение внутри терминала (строго внутри скруглённых границ)
         Canvas {
             id: pinGlowCanvas
             visible: root.wideTerminal
@@ -182,7 +265,7 @@ Rectangle {
                 visible: root.wideTerminal
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                Layout.preferredWidth: 320
+                Layout.preferredWidth: 324
                 spacing: Theme.s3
 
                 RowLayout {
@@ -318,7 +401,7 @@ Rectangle {
                 }
 
                 Text {
-                    text: "ВЫБЕРИТЕ СОТРУДНИКА ИЛИ ВВЕДИТЕ ЛИЧНЫЙ PIN:"
+                    text: "ПРОФИЛЬ СОТРУДНИКА ДЛЯ ВХОДА:"
                     color: Theme.textMuted
                     font.family: Theme.fontFamily
                     font.pixelSize: 10
@@ -326,92 +409,96 @@ Rectangle {
                     font.letterSpacing: 0.6
                 }
 
-                // Список активных сотрудников смены с аватарами (клик фокусирует пин-пад без обхода защиты)
+                // Список активных сотрудников (строгий выбор профиля для проверки PIN; неактивные не оставляют зазоров)
                 ListView {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    Layout.minimumHeight: 110
+                    Layout.minimumHeight: 112
                     clip: true
-                    spacing: 6
+                    spacing: 0
                     model: root.appController ? root.appController.staffModel : null
 
-                    delegate: Rectangle {
+                    delegate: Item {
                         readonly property bool activeMember: model.isActive
-                        readonly property bool isChosen: root.selectedStaffHint === model.name
+                        readonly property bool isChosen: root.selectedStaffId === model.staffId
                         visible: activeMember
                         width: ListView.view.width
-                        height: activeMember ? 48 : 0
-                        radius: Theme.rMd
-                        color: isChosen
-                            ? Theme.accentSubtle
-                            : (staffCardMouse.containsMouse ? Theme.surfaceHover : Theme.surfaceRaised)
-                        border.width: 1
-                        border.color: isChosen ? Theme.accent : Theme.borderSubtle
+                        height: activeMember ? 56 : 0
 
-                        RowLayout {
+                        Rectangle {
+                            objectName: "pinStaffCard_" + model.staffId
                             anchors.fill: parent
-                            anchors.leftMargin: 10
-                            anchors.rightMargin: 10
-                            spacing: 10
+                            anchors.bottomMargin: 6
+                            radius: Theme.rMd
+                            color: parent.isChosen
+                                ? Theme.accentSubtle
+                                : (staffCardMouse.containsMouse ? Theme.surfaceHover : Theme.surfaceRaised)
+                            border.width: parent.isChosen ? 1.5 : 1
+                            border.color: parent.isChosen ? Theme.accent : Theme.borderSubtle
 
-                            Rectangle {
-                                width: 32
-                                height: 32
-                                radius: 16
-                                color: model.role === "manager" ? Theme.vipGoldBg : Theme.statusFreeBg
-                                border.width: 1.5
-                                border.color: model.role === "manager" ? Theme.vipGold : Theme.statusFree
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 10
+                                anchors.rightMargin: 10
+                                spacing: 10
 
-                                Text {
-                                    anchors.centerIn: parent
-                                    text: root.initialsFor(model.name)
-                                    color: model.role === "manager" ? Theme.vipGold : Theme.statusFree
-                                    font.family: Theme.fontFamily
-                                    font.pixelSize: 11
-                                    font.weight: Font.Bold
+                                Rectangle {
+                                    width: 34
+                                    height: 34
+                                    radius: 17
+                                    color: model.role === "manager" ? Theme.vipGoldBg : Theme.statusFreeBg
+                                    border.width: 1.5
+                                    border.color: model.role === "manager" ? Theme.vipGold : Theme.statusFree
+
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: root.initialsFor(model.name)
+                                        color: model.role === "manager" ? Theme.vipGold : Theme.statusFree
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: 11
+                                        font.weight: Font.Bold
+                                    }
                                 }
-                            }
 
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                spacing: 0
-
-                                Text {
+                                ColumnLayout {
                                     Layout.fillWidth: true
-                                    text: model.name
-                                    color: Theme.textPrimary
-                                    font.family: Theme.fontFamily
-                                    font.pixelSize: Theme.fontSm
-                                    font.weight: Font.Bold
-                                    elide: Text.ElideRight
+                                    spacing: 0
+
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: model.name
+                                        color: Theme.textPrimary
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: Theme.fontSm
+                                        font.weight: Font.Bold
+                                        elide: Text.ElideRight
+                                    }
+
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: model.roleLabel
+                                        color: isChosen ? Theme.accent : Theme.textMuted
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: 10
+                                        font.weight: isChosen ? Font.DemiBold : Font.Normal
+                                        elide: Text.ElideRight
+                                    }
                                 }
 
-                                Text {
-                                    Layout.fillWidth: true
-                                    text: model.roleLabel
-                                    color: Theme.textMuted
-                                    font.family: Theme.fontFamily
-                                    font.pixelSize: 10
-                                    elide: Text.ElideRight
+                                OIcon {
+                                    name: isChosen ? "check" : "chevron-right"
+                                    size: 14
+                                    iconColor: isChosen ? Theme.accent : Theme.textMuted
                                 }
                             }
 
-                            OIcon {
-                                name: "chevron-right"
-                                size: 14
-                                iconColor: isChosen ? Theme.accent : Theme.textMuted
-                            }
-                        }
-
-                        MouseArea {
-                            id: staffCardMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                root.selectedStaffHint = model.name
-                                root.enteredPin = ""
-                                root.forceActiveFocus()
+                            MouseArea {
+                                id: staffCardMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                enabled: !root.isPinLockedOut
+                                cursorShape: enabled ? Qt.PointingHandCursor : Qt.ForbiddenCursor
+                                onClicked: root.selectStaffProfile(model.staffId, model.name, model.role, model.roleLabel)
                             }
                         }
                     }
@@ -427,66 +514,173 @@ Rectangle {
             }
 
             // ================================================================
-            // ПРАВОЕ КРЫЛО ТЕРМИНАЛА: Пин-пад авторизации сотрудника
+            // ПРАВОЕ КРЫЛО ТЕРМИНАЛА: Пин-пад авторизации выбранного сотрудника
             // ================================================================
             ColumnLayout {
                 id: cardCol
                 Layout.fillWidth: !root.wideTerminal
-                Layout.preferredWidth: 320
+                Layout.preferredWidth: 332
                 Layout.alignment: Qt.AlignVCenter
                 spacing: Theme.s3
 
-                // Компактный бренд-заголовок (только на узком экране)
-                Rectangle {
+                // Компактный выбор профиля (только на узком экране)
+                Flow {
                     visible: !root.wideTerminal
-                    Layout.alignment: Qt.AlignHCenter
-                    width: 48
-                    height: 48
-                    radius: 14
-                    color: Theme.accentSubtle
-                    border.width: 1.5
-                    border.color: Theme.accent
+                    Layout.fillWidth: true
+                    spacing: 6
 
-                    OIcon {
-                        anchors.centerIn: parent
-                        name: "leaf"
-                        size: 24
-                        iconColor: Theme.accent
+                    Repeater {
+                        model: root.appController ? root.appController.staffModel : null
+                        delegate: OChip {
+                            visible: model.isActive
+                            checkable: false
+                            interactive: !root.isPinLockedOut
+                            selected: root.selectedStaffId === model.staffId
+                            text: model.name
+                            onClicked: root.selectStaffProfile(model.staffId, model.name, model.role, model.roleLabel)
+                        }
                     }
                 }
 
-                Text {
+                // Шапка выбранного профиля
+                RowLayout {
                     Layout.fillWidth: true
-                    horizontalAlignment: Text.AlignHCenter
-                    text: root.selectedStaffHint.length > 0
-                        ? root.selectedStaffHint
-                        : (root.wideTerminal ? "Авторизация смены" : (root.appController ? root.appController.restaurantName.toUpperCase() : "ОЛЬХА"))
-                    color: Theme.textPrimary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: root.wideTerminal ? 18 : 21
-                    font.weight: Font.Bold
-                    elide: Text.ElideRight
+                    spacing: 10
+
+                    Rectangle {
+                        width: 40
+                        height: 40
+                        radius: 20
+                        color: root.selectedStaffRole === "manager" ? Theme.vipGoldBg : Theme.statusFreeBg
+                        border.width: 1.5
+                        border.color: root.selectedStaffRole === "manager" ? Theme.vipGold : Theme.statusFree
+
+                        Text {
+                            anchors.centerIn: parent
+                            text: root.initialsFor(root.selectedStaffName)
+                            color: root.selectedStaffRole === "manager" ? Theme.vipGold : Theme.statusFree
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 13
+                            font.weight: Font.Bold
+                        }
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 1
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: root.selectedStaffName.length > 0 ? root.selectedStaffName : "Выберите сотрудника"
+                            color: Theme.textPrimary
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 17
+                            font.weight: Font.Bold
+                            elide: Text.ElideRight
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: root.selectedStaffRoleLabel.length > 0
+                                ? (root.selectedStaffRoleLabel + " • персональный PIN (4–8 цифр)")
+                                : "Введите персональный PIN-код (4–8 цифр)"
+                            color: Theme.textSecondary
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.fontXs
+                            elide: Text.ElideRight
+                        }
+                    }
                 }
 
-                Text {
+                // Красный/янтарный баннер временной блокировки с живым таймером
+                Rectangle {
+                    id: lockoutBanner
+                    objectName: "pinLockoutBanner"
+                    visible: root.isPinLockedOut
                     Layout.fillWidth: true
-                    horizontalAlignment: Text.AlignHCenter
-                    text: root.selectedStaffHint.length > 0
-                        ? "Введите персональный PIN-код сотрудника"
-                        : "Введите PIN-код доступа к терминалу (4–8 цифр)"
-                    color: Theme.textSecondary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontXs
+                    implicitHeight: lockBannerRow.implicitHeight + 16
+                    radius: Theme.rMd
+                    color: Theme.statusSeatedBg
+                    border.width: 1.2
+                    border.color: Theme.statusSeated
+
+                    RowLayout {
+                        id: lockBannerRow
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.margins: 8
+                        spacing: 8
+
+                        OIcon {
+                            name: "lock"
+                            size: 16
+                            iconColor: Theme.statusSeated
+                            Layout.alignment: Qt.AlignVCenter
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Слишком много неверных попыток • повторите через " + root.formatCountdown(root.lockoutSecs)
+                            color: Theme.statusSeated
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.fontXs
+                            font.weight: Font.Bold
+                            wrapMode: Text.WordWrap
+                        }
+                    }
+                }
+
+                // Инлайн-подсказка ошибки неверного PIN (до блокировки)
+                Rectangle {
+                    id: errorBanner
+                    objectName: "pinErrorBanner"
+                    visible: !root.isPinLockedOut && root.pinErrMsg.length > 0
+                    Layout.fillWidth: true
+                    implicitHeight: errBannerRow.implicitHeight + 12
+                    radius: Theme.rSm
+                    color: Theme.statusBookedBg
+                    border.width: 1
+                    border.color: Theme.statusBooked
+
+                    RowLayout {
+                        id: errBannerRow
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.margins: 6
+                        spacing: 6
+
+                        OIcon {
+                            name: "alert"
+                            size: 14
+                            iconColor: Theme.statusBooked
+                            Layout.alignment: Qt.AlignVCenter
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: root.pinErrMsg
+                            color: Theme.textPrimary
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 11
+                            font.weight: Font.DemiBold
+                            wrapMode: Text.WordWrap
+                        }
+                    }
                 }
 
                 // Индикаторы введённых цифр PIN-кода
                 Rectangle {
                     Layout.fillWidth: true
-                    height: 48
+                    height: 46
                     radius: Theme.rMd
                     color: Theme.surfaceInput
+                    opacity: root.isPinLockedOut ? 0.52 : 1.0
                     border.width: 1.2
-                    border.color: root.enteredPin.length > 0 ? Theme.accent : Theme.border
+                    border.color: root.isPinLockedOut
+                        ? Theme.statusSeated
+                        : (root.enteredPin.length > 0 ? Theme.accent : Theme.border)
 
                     Row {
                         anchors.centerIn: parent
@@ -506,7 +700,7 @@ Rectangle {
                     }
                 }
 
-                // Цифровая клавиатура 3×4
+                // Цифровая клавиатура 3×4 (вход строго по «Войти» или Enter)
                 GridLayout {
                     Layout.fillWidth: true
                     columns: 3
@@ -516,10 +710,18 @@ Rectangle {
                     Repeater {
                         model: ["1", "2", "3", "4", "5", "6", "7", "8", "9", "⌫", "0", "Войти"]
                         delegate: OButton {
+                            objectName: modelData === "Войти"
+                                ? "pinSubmitBtn"
+                                : (modelData === "⌫" ? "pinBackspaceBtn" : ("pinDigitBtn_" + modelData))
                             Layout.fillWidth: true
                             implicitHeight: 44
                             variant: modelData === "Войти" ? "primary" : (modelData === "⌫" ? "ghost" : "secondary")
                             text: modelData
+                            enabled: modelData === "Войти"
+                                ? root.canSubmit
+                                : (modelData === "⌫"
+                                    ? (!root.isPinLockedOut && root.enteredPin.length > 0)
+                                    : (!root.isPinLockedOut && root.enteredPin.length < 8))
                             tooltipText: modelData === "⌫" ? "Удалить последнюю цифру" : ""
                             onClicked: {
                                 if (modelData === "⌫") {
@@ -536,13 +738,16 @@ Rectangle {
                 }
 
                 Text {
-                    visible: root.enteredPin.length >= 4
+                    visible: !root.isPinLockedOut
                     Layout.fillWidth: true
                     horizontalAlignment: Text.AlignHCenter
-                    text: "Допишите код (до 8 цифр) или нажмите «Войти»"
-                    color: Theme.textMuted
+                    text: root.enteredPin.length >= 4
+                        ? "Нажмите «Войти» или клавишу Enter для входа"
+                        : "Введите 4–8 цифр PIN выбранного сотрудника"
+                    color: root.enteredPin.length >= 4 ? Theme.accent : Theme.textMuted
                     font.family: Theme.fontFamily
                     font.pixelSize: 11
+                    font.weight: root.enteredPin.length >= 4 ? Font.DemiBold : Font.Normal
                 }
 
                 // Ненавязчивая текстовая подсказка ТОЛЬКО пока в БД не сменены стартовые PIN-коды

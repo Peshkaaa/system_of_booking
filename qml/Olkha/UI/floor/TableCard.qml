@@ -25,14 +25,60 @@ OCard {
     signal seatWalkInClicked()
     signal reviewsRequested(int tableId)
     signal rescheduleRequested(int reservationId)
+    signal preorderEditRequested(int reservationId)
     signal commentRequested(int reservationId, string bookingCode, string guestName, string currentComment)
     signal receiptRequested(int reservationId, string bookingCode)
 
+    property var quickMatchedGuest: ({ found: false })
     readonly property bool hasActiveVisit: !!(activeReservation && activeReservation.hasActive)
+
+    function resetQuickForm() {
+        quickNameField.text = ""
+        quickNameField.errorText = ""
+        quickPhoneField.text = ""
+        quickMatchedGuest = ({ found: false })
+    }
+
+    onHasActiveVisitChanged: {
+        if (hasActiveVisit) {
+            resetQuickForm()
+        }
+    }
+
+    Connections {
+        target: root.appController
+        function onAuthChanged() {
+            if (root.appController && root.appController.isLocked) {
+                root.resetQuickForm()
+            }
+        }
+        function onFiltersReset() {
+            root.resetQuickForm()
+        }
+    }
+
+    function updateQuickPhoneLookup() {
+        if (!root.appController) return
+        var raw = quickPhoneField.text.trim()
+        if (raw.length < 7) {
+            quickMatchedGuest = ({ found: false })
+            return
+        }
+        var prof = root.appController.lookupGuestProfileByPhone(raw)
+        quickMatchedGuest = prof || ({ found: false })
+        if (prof && prof.found && quickNameField.text.trim().length === 0) {
+            quickNameField.text = prof.name
+            quickNameField.errorText = ""
+        }
+    }
 
     onTableIdChanged: {
         if (quickPartySpin.value > tableCapacity) {
             quickPartySpin.value = Math.max(1, tableCapacity)
+        }
+        quickNameField.errorText = ""
+        if (quickPhoneField.text.trim().length < 7) {
+            quickMatchedGuest = ({ found: false })
         }
     }
 
@@ -134,24 +180,11 @@ OCard {
                         }
                     }
 
-                    ToolTip {
+                    OToolTip {
                         parent: tableRatingBtn
                         visible: ratingMouse.containsMouse
                         delay: 250
-                        margins: 10
-                        padding: 8
-                        contentItem: Text {
-                            text: "Открыть отзывы об этом столике"
-                            color: Theme.textPrimary
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontXs
-                        }
-                        background: Rectangle {
-                            color: Theme.surfaceRaised
-                            border.width: 1
-                            border.color: Theme.borderStrong
-                            radius: Theme.rSm
-                        }
+                        text: "Открыть отзывы об этом столике"
                     }
                 }
             }
@@ -226,6 +259,73 @@ OCard {
                 elide: Text.ElideRight
             }
 
+            // CRM-бейджи гостя (VIP / Аллергия) прямо на карточке активной брони
+            Flow {
+                visible: !!(root.activeReservation.guestIsVip || root.activeReservation.guestHasAllergy)
+                Layout.fillWidth: true
+                spacing: 5
+
+                Rectangle {
+                    objectName: "tableCardVipBadge"
+                    visible: !!root.activeReservation.guestIsVip
+                    radius: 8
+                    color: Theme.vipGoldBg
+                    border.width: 1
+                    border.color: Qt.alpha(Theme.vipGold, 0.6)
+                    implicitWidth: activeVipTxt.implicitWidth + 12
+                    implicitHeight: 20
+
+                    Text {
+                        id: activeVipTxt
+                        anchors.centerIn: parent
+                        text: "★ VIP"
+                        color: Theme.vipGold
+                        font.family: Theme.fontFamily
+                        font.pixelSize: 10
+                        font.weight: Font.Bold
+                    }
+                }
+
+                Rectangle {
+                    id: activeAllergyPill
+                    objectName: "tableCardAllergyBadge"
+                    visible: !!root.activeReservation.guestHasAllergy
+                    radius: 8
+                    color: Theme.statusSeatedBg
+                    border.width: 1
+                    border.color: Theme.statusSeated
+                    implicitWidth: activeAllergyTxt.implicitWidth + 12
+                    implicitHeight: 20
+
+                    Text {
+                        id: activeAllergyTxt
+                        anchors.centerIn: parent
+                        text: "⚠ Аллергия"
+                        color: Theme.statusSeated
+                        font.family: Theme.fontFamily
+                        font.pixelSize: 10
+                        font.weight: Font.Bold
+                    }
+
+                    MouseArea {
+                        id: activeAllergyHover
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        acceptedButtons: Qt.NoButton
+                    }
+
+                    OToolTip {
+                        parent: activeAllergyPill
+                        visible: activeAllergyHover.containsMouse
+                        delay: 200
+                        borderColor: Theme.statusSeated
+                        text: (root.activeReservation.guestNotes && root.activeReservation.guestNotes.length > 0)
+                            ? root.activeReservation.guestNotes
+                            : (root.activeReservation.comment || "У гостя отмечена аллергия в профиле CRM")
+                    }
+                }
+            }
+
             Text {
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
@@ -278,6 +378,17 @@ OCard {
                     iconName: "check"
                     text: "Check-out"
                     onClicked: if (root.appController) root.appController.checkOutReservation(root.activeReservation.reservationId)
+                }
+
+                OButton {
+                    objectName: "tableCardPreorderBtn"
+                    visible: !!root.activeReservation.canEditPreorder
+                    compact: true
+                    variant: "secondary"
+                    iconName: "utensils"
+                    text: "Блюда"
+                    tooltipText: "Добавить или изменить блюда предзаказа / дозаказа"
+                    onClicked: root.preorderEditRequested(root.activeReservation.reservationId)
                 }
 
                 OButton {
@@ -363,6 +474,7 @@ OCard {
 
             OTextField {
                 id: quickNameField
+                objectName: "quickNameField"
                 Layout.fillWidth: true
                 placeholderText: "Имя гостя (для Walk-in необязательно)"
                 onTextEdited: errorText = ""
@@ -374,17 +486,11 @@ OCard {
 
                 OTextField {
                     id: quickPhoneField
+                    objectName: "quickPhoneField"
                     Layout.fillWidth: true
                     placeholderText: "+375 (29) 123-45-67"
-                    onEditingFinished: {
-                        if (root.appController && text.trim().length >= 7) {
-                            var prof = root.appController.lookupGuestProfileByPhone(text)
-                            if (prof.found && quickNameField.text.trim().length === 0) {
-                                quickNameField.text = prof.name
-                                quickNameField.errorText = ""
-                            }
-                        }
-                    }
+                    onTextEdited: root.updateQuickPhoneLookup()
+                    onEditingFinished: root.updateQuickPhoneLookup()
                 }
 
                 OSpinBox {
@@ -393,6 +499,83 @@ OCard {
                     from: 1
                     to: Math.max(1, root.tableCapacity)
                     suffix: " чел."
+                }
+            }
+
+            // Мгновенная CRM-подсказка по телефону (VIP / Аллергия / Чёрный список / визиты)
+            Rectangle {
+                objectName: "quickGuestCrmBanner"
+                visible: !!(root.quickMatchedGuest && root.quickMatchedGuest.found)
+                Layout.fillWidth: true
+                implicitHeight: quickCrmCol.implicitHeight + 10
+                radius: Theme.rSm
+                color: (root.quickMatchedGuest && (root.quickMatchedGuest.isBlacklisted || root.quickMatchedGuest.hasAllergy))
+                    ? Theme.statusSeatedBg
+                    : ((root.quickMatchedGuest && root.quickMatchedGuest.isVip) ? Theme.vipGoldBg : Theme.statusFreeBg)
+                border.width: 1
+                border.color: (root.quickMatchedGuest && (root.quickMatchedGuest.isBlacklisted || root.quickMatchedGuest.hasAllergy))
+                    ? Theme.statusSeated
+                    : ((root.quickMatchedGuest && root.quickMatchedGuest.isVip) ? Theme.vipGold : Theme.statusFree)
+
+                ColumnLayout {
+                    id: quickCrmCol
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: 5
+                    spacing: 3
+
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 5
+
+                        Text {
+                            visible: !!(root.quickMatchedGuest && root.quickMatchedGuest.isBlacklisted)
+                            text: "⛔ Чёрный список"
+                            color: Theme.statusSeated
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 10
+                            font.weight: Font.Bold
+                        }
+
+                        Text {
+                            visible: !!(root.quickMatchedGuest && root.quickMatchedGuest.isVip)
+                            text: "★ VIP"
+                            color: Theme.vipGold
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 10
+                            font.weight: Font.Bold
+                        }
+
+                        Text {
+                            visible: !!(root.quickMatchedGuest && root.quickMatchedGuest.hasAllergy)
+                            text: "⚠ Аллергия"
+                            color: Theme.statusSeated
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 10
+                            font.weight: Font.Bold
+                        }
+
+                        Text {
+                            text: "Визитов: " + (root.quickMatchedGuest && root.quickMatchedGuest.visitsCount !== undefined
+                                ? root.quickMatchedGuest.visitsCount : 0)
+                            color: Theme.textPrimary
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 10
+                            font.weight: Font.DemiBold
+                        }
+                    }
+
+                    Text {
+                        visible: !!(root.quickMatchedGuest && root.quickMatchedGuest.notes && root.quickMatchedGuest.notes.length > 0)
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        text: root.quickMatchedGuest ? (root.quickMatchedGuest.notes || "") : ""
+                        color: Theme.textSecondary
+                        font.family: Theme.fontFamily
+                        font.pixelSize: 10
+                        elide: Text.ElideRight
+                    }
                 }
             }
 
@@ -418,6 +601,7 @@ OCard {
                                 "")) {
                             quickNameField.text = ""
                             quickPhoneField.text = ""
+                            root.quickMatchedGuest = ({ found: false })
                         }
                     }
                 }
@@ -446,6 +630,7 @@ OCard {
                                 "")) {
                             quickNameField.text = ""
                             quickPhoneField.text = ""
+                            root.quickMatchedGuest = ({ found: false })
                         }
                     }
                 }

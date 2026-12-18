@@ -7,6 +7,7 @@
 #include <QImage>
 #include <QImageReader>
 #include <QPainter>
+#include <QSet>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QTextStream>
@@ -44,6 +45,7 @@ AppController::AppController(Database& db, QObject* parent)
     applyRestaurantSettings(settingsRepo_.loadSettings());
     dishModel_.setCustomPhotosDir(dishPhotosDir());
     menuSetModel_.setCustomPhotosDir(dishPhotosDir());
+    preorderCartModel_.setCustomPhotosDir(dishPhotosDir());
 
     // Инициализация сессии сотрудника по умолчанию (для unit-тестов; main.cpp вызывает lockTerminal())
     currentStaff_.id = 1;
@@ -77,6 +79,21 @@ AppController::AppController(Database& db, QObject* parent)
         }
     });
     clockTimer_.start();
+
+    pinLockoutTimer_.setInterval(1000);
+    connect(&pinLockoutTimer_, &QTimer::timeout, this, [this]() {
+        if (pinLockoutSecondsRemaining_ > 0) {
+            --pinLockoutSecondsRemaining_;
+            if (pinLockoutSecondsRemaining_ <= 0) {
+                pinLockoutSecondsRemaining_ = 0;
+                pinLockoutTimer_.stop();
+                pinErrorMessage_.clear();
+            }
+            emit pinLockoutChanged();
+        } else {
+            pinLockoutTimer_.stop();
+        }
+    });
 
     refreshAll();
     runTableRecommendations(2, QStringLiteral("Свидание"), QStringLiteral("Любая зона"), false, false, false, false);
@@ -152,7 +169,67 @@ void AppController::refreshDefaultPinsFlag() {
     hasDefaultDemoPins_ = staffRepo_.hasDefaultDemoPins();
 }
 
+void AppController::resetPinFailureState() {
+    const bool hadState = (failedPinAttempts_ != 0) ||
+                          (pinLockoutSecondsRemaining_ != 0) ||
+                          !pinErrorMessage_.isEmpty();
+    failedPinAttempts_ = 0;
+    pinLockoutSecondsRemaining_ = 0;
+    pinLockoutTimer_.stop();
+    pinErrorMessage_.clear();
+    if (hadState) {
+        emit pinLockoutChanged();
+    }
+}
+
+void AppController::advancePinLockoutForTest(int seconds) {
+    if (seconds <= 0 || pinLockoutSecondsRemaining_ <= 0) return;
+    pinLockoutSecondsRemaining_ = std::max(0, pinLockoutSecondsRemaining_ - seconds);
+    if (pinLockoutSecondsRemaining_ == 0) {
+        pinLockoutTimer_.stop();
+        pinErrorMessage_.clear();
+    }
+    emit pinLockoutChanged();
+}
+
+void AppController::recordFailedPinAttempt(int targetStaffId, const QString& targetStaffName, StaffRole targetRole) {
+    ++failedPinAttempts_;
+    const int remInCycle = failedPinAttempts_ % 5;
+    if (remInCycle == 0) {
+        const int strike = failedPinAttempts_ / 5;
+        const int lockSecs = (strike == 1) ? 30 : (strike == 2 ? 60 : 120);
+        pinLockoutSecondsRemaining_ = lockSecs;
+        pinLockoutTimer_.start();
+        pinErrorMessage_ = QString("Слишком много неверных попыток • вход заблокирован на %1 сек.").arg(lockSecs);
+
+        const QString actorName = targetStaffName.trimmed().isEmpty()
+            ? QStringLiteral("Терминал PIN")
+            : targetStaffName.trimmed();
+        auditRepo_.appendLog(
+            actorName,
+            targetRole,
+            QStringLiteral("Временная блокировка PIN"),
+            QStringLiteral("staff"),
+            targetStaffId > 0 ? QString::number(targetStaffId) : QStringLiteral("terminal"),
+            QString("После %1 неверных попыток вход заблокирован на %2 сек.")
+                .arg(failedPinAttempts_)
+                .arg(lockSecs));
+        auditModel_.setEntries(auditRepo_.getRecentLogs(250));
+        emit pinLockoutChanged();
+        showToast(pinErrorMessage_, QStringLiteral("error"));
+        return;
+    }
+
+    const int left = 5 - remInCycle;
+    pinErrorMessage_ = targetStaffName.trimmed().isEmpty()
+        ? QString("Неверный PIN-код. Осталось попыток: %1.").arg(left)
+        : QString("Неверный PIN-код для сотрудника «%1». Осталось попыток: %2.").arg(targetStaffName.trimmed()).arg(left);
+    emit pinLockoutChanged();
+    showToast(pinErrorMessage_, QStringLiteral("error"));
+}
+
 bool AppController::completePinLogin(const StaffUser& user) {
+    resetPinFailureState();
     currentStaff_ = user;
     isLocked_ = false;
     preorderCartModel_.setLocked(false);
@@ -178,16 +255,70 @@ bool AppController::completePinLogin(const StaffUser& user) {
     return true;
 }
 
+bool AppController::loginStaffWithPin(int staffId, const QString& pin) {
+    if (pinLockoutSecondsRemaining_ > 0) {
+        const QString msg = QString("Вход временно заблокирован. Повторите через %1 сек.")
+            .arg(pinLockoutSecondsRemaining_);
+        pinErrorMessage_ = msg;
+        emit pinLockoutChanged();
+        showToast(msg, QStringLiteral("error"));
+        return false;
+    }
+
+    if (staffId <= 0) {
+        pinErrorMessage_ = QStringLiteral("Выберите профиль сотрудника слева.");
+        emit pinLockoutChanged();
+        showToast(pinErrorMessage_, QStringLiteral("error"));
+        return false;
+    }
+
+    QString targetName;
+    StaffRole targetRole = StaffRole::Hostess;
+    bool targetActive = false;
+    for (const auto& s : staffRepo_.getAllStaff(true)) {
+        if (s.id == staffId) {
+            targetName = s.name;
+            targetRole = s.role;
+            targetActive = s.isActive;
+            break;
+        }
+    }
+
+    if (!targetActive) {
+        recordFailedPinAttempt(staffId, targetName, targetRole);
+        return false;
+    }
+
+    const StaffUser user = staffRepo_.authenticateStaffByPin(staffId, pin);
+    if (user.id <= 0) {
+        recordFailedPinAttempt(staffId, targetName, targetRole);
+        return false;
+    }
+    return completePinLogin(user);
+}
+
 bool AppController::loginWithPin(const QString& pin) {
+    if (pinLockoutSecondsRemaining_ > 0) {
+        const QString msg = QString("Вход временно заблокирован. Повторите через %1 сек.")
+            .arg(pinLockoutSecondsRemaining_);
+        pinErrorMessage_ = msg;
+        emit pinLockoutChanged();
+        showToast(msg, QStringLiteral("error"));
+        return false;
+    }
+
     const StaffUser user = staffRepo_.authenticateByPin(pin);
     if (user.id <= 0) {
-        showToast(QStringLiteral("Неверный PIN-код или сотрудник заблокирован."), QStringLiteral("error"));
+        recordFailedPinAttempt(0, QString{}, StaffRole::Hostess);
         return false;
     }
     return completePinLogin(user);
 }
 
 bool AppController::trySilentPinLogin(const QString& pin, const QString& preferredStaffName) {
+    if (pinLockoutSecondsRemaining_ > 0) {
+        return false;
+    }
     const StaffUser user = staffRepo_.authenticateByPin(pin);
     if (user.id <= 0) {
         return false;
@@ -199,12 +330,22 @@ bool AppController::trySilentPinLogin(const QString& pin, const QString& preferr
     return completePinLogin(user);
 }
 
+void AppController::clearPinError() {
+    if (pinLockoutSecondsRemaining_ > 0 || pinErrorMessage_.isEmpty()) return;
+    pinErrorMessage_.clear();
+    emit pinLockoutChanged();
+}
+
 void AppController::lockTerminal() {
     if (isLocked_) return;
     isLocked_ = true;
     preorderCartModel_.setLocked(true);
     sliderDebounceTimer_.stop();
     lastCancelledReservationId_ = 0;
+    if (pinLockoutSecondsRemaining_ <= 0 && !pinErrorMessage_.isEmpty()) {
+        pinErrorMessage_.clear();
+        emit pinLockoutChanged();
+    }
     dismissToast();
     if (floorEditMode_) {
         floorEditMode_ = false;
@@ -291,6 +432,13 @@ void AppController::setFloorLiveFeedOpen(bool open) {
     if (floorLiveFeedOpen_ == open) return;
     floorLiveFeedOpen_ = open;
     emit floorLiveFeedOpenChanged();
+}
+
+void AppController::setFloorExpandedMode(bool expanded) {
+    if (!checkUnlocked()) return;
+    if (floorExpandedMode_ == expanded) return;
+    floorExpandedMode_ = expanded;
+    emit floorExpandedModeChanged();
 }
 
 // ============================================================================
@@ -508,6 +656,25 @@ QVariantList AppController::selectedTableReviews() const {
     return list;
 }
 
+GuestProfile AppController::resolveGuestProfileForReservation(const ReservationInfo& r) const {
+    if (r.guestId > 0) {
+        const GuestProfile cached = guestModel_.guestById(r.guestId);
+        if (cached.id > 0) return cached;
+        const GuestProfile direct = guestRepo_.getGuestById(r.guestId);
+        if (direct.id > 0) return direct;
+    }
+    const QString norm = PhoneUtils::normalizePhone(r.guestPhone);
+    if (!norm.isEmpty()) {
+        for (const auto& g : guestModel_.allGuests()) {
+            if (PhoneUtils::normalizePhone(g.phone) == norm) {
+                return g;
+            }
+        }
+        return guestRepo_.findGuestByPhone(r.guestPhone);
+    }
+    return GuestProfile{};
+}
+
 QVariantMap AppController::selectedTableActiveReservation() const {
     QVariantMap m;
     const ReservationInfo r = currentSchedule_.activeReservationAt(selectedTableId_, selectedMinutes_, durationMinutes_);
@@ -517,10 +684,16 @@ QVariantMap AppController::selectedTableActiveReservation() const {
     }
 
     const TableInfo tbl = currentSchedule_.tableById(selectedTableId_);
+    const GuestProfile gp = resolveGuestProfileForReservation(r);
     m[QStringLiteral("reservationId")] = r.id;
     m[QStringLiteral("bookingCode")] = r.bookingCode;
     m[QStringLiteral("guestName")] = r.guestName;
     m[QStringLiteral("guestPhone")] = r.guestPhone;
+    m[QStringLiteral("guestIsVip")] = (gp.id > 0 && gp.isVip);
+    m[QStringLiteral("guestIsBlacklisted")] = (gp.id > 0 && gp.isBlacklisted);
+    m[QStringLiteral("guestNotes")] = gp.id > 0 ? gp.notes : QString{};
+    m[QStringLiteral("guestHasAllergy")] = (gp.id > 0 && gp.hasAllergyWarning()) ||
+                                           GuestProfile::textHasAllergyKeyword(r.comment);
     m[QStringLiteral("partySize")] = r.partySize;
     m[QStringLiteral("intervalText")] = r.intervalString();
     m[QStringLiteral("occasion")] = r.occasion;
@@ -546,6 +719,7 @@ QVariantMap AppController::selectedTableActiveReservation() const {
     m[QStringLiteral("canCheckOut")] = canTransitionStatus(r.status, ReservationStatus::Completed) && r.status != ReservationStatus::Completed;
     m[QStringLiteral("canCancel")] = canTransitionStatus(r.status, ReservationStatus::Cancelled) && r.status != ReservationStatus::Cancelled;
     m[QStringLiteral("canReschedule")] = (r.status == ReservationStatus::Confirmed || r.status == ReservationStatus::Seated);
+    m[QStringLiteral("canEditPreorder")] = (r.status == ReservationStatus::Confirmed || r.status == ReservationStatus::Seated);
     m[QStringLiteral("canMarkNoShow")] = (r.status == ReservationStatus::Confirmed);
     return m;
 }
@@ -731,7 +905,16 @@ void AppController::reloadScheduleAndDependentViews() {
     for (const auto& t : currentSchedule_.tables()) {
         tablesById[t.id] = t;
     }
-    reservationsModel_.setReservations(currentSchedule_.reservations(), tablesById);
+    QMap<int, GuestProfile> guestsById;
+    QMap<QString, GuestProfile> guestsByPhone;
+    for (const auto& g : guestModel_.allGuests()) {
+        guestsById[g.id] = g;
+        const QString norm = PhoneUtils::normalizePhone(g.phone);
+        if (!norm.isEmpty()) {
+            guestsByPhone[norm] = g;
+        }
+    }
+    reservationsModel_.setReservations(currentSchedule_.reservations(), tablesById, guestsById, guestsByPhone);
 
     lastSummary_ = analyticsService_.computeDailySummary(
         currentSchedule_,
@@ -1068,6 +1251,12 @@ QVariantList AppController::allDishOptions() const {
         m[QStringLiteral("category")] = d.category;
         m[QStringLiteral("priceMinor")] = d.price.minor();
         m[QStringLiteral("priceText")] = d.price.format();
+        m[QStringLiteral("weightGrams")] = d.weightGrams;
+        m[QStringLiteral("calories")] = d.calories;
+        m[QStringLiteral("prepTimeMin")] = d.prepTimeMin;
+        m[QStringLiteral("tags")] = d.tags;
+        m[QStringLiteral("isChefHit")] = d.tags.contains(QStringLiteral("хит шефа"), Qt::CaseInsensitive);
+        m[QStringLiteral("photoUrl")] = resolveDishPhotoUrl(d.id, d.imagePath);
         m[QStringLiteral("label")] = QString("%1 (%2)").arg(d.name, d.price.format());
         list.push_back(m);
     }
@@ -1136,6 +1325,7 @@ QVariantMap AppController::lookupGuestProfileByPhone(const QString& phone) const
         m[QStringLiteral("noShowCount")] = g.noShowCount;
         m[QStringLiteral("visitsCount")] = g.visitsCount;
         m[QStringLiteral("notes")] = g.notes;
+        m[QStringLiteral("hasAllergy")] = g.hasAllergyWarning();
     }
     return m;
 }
@@ -1144,7 +1334,7 @@ void AppController::addDishByIdToCart(int dishId, int quantity) {
     if (!checkUnlocked()) return;
     const DishInfo d = dishModel_.dishById(dishId);
     if (d.id <= 0) return;
-    preorderCartModel_.addDish(d.id, d.name, d.price.minor(), std::max(1, quantity));
+    preorderCartModel_.addDish(d.id, d.name, d.price.minor(), std::max(1, quantity), d.category, d.imagePath);
     showToast(QString("Добавлено в предзаказ: «%1» ×%2").arg(d.name).arg(std::max(1, quantity)),
               QStringLiteral("success"));
 }
@@ -1225,6 +1415,22 @@ void AppController::setReservationFilters(const QString& searchKeyword,
                                           const QString& statusFilter,
                                           const QString& channelFilter) {
     if (isLocked_) return;
+    const ParsedQrPass parsedQr = QrPassUtils::parseQrPass(searchKeyword);
+    if (parsedQr.isQrPass) {
+        const ReservationInfo qrRes = reservationRepo_.getReservationByBookingCode(parsedQr.bookingCode);
+        if (qrRes.id > 0 && qrRes.visitDate.isValid() && qrRes.visitDate != selectedDate_) {
+            selectedDate_ = qrRes.visitDate;
+            selectedMinutes_ = std::clamp(
+                (qrRes.startMinutes / ScheduleConfig::SLOT_MINUTES) * ScheduleConfig::SLOT_MINUTES,
+                ScheduleConfig::openMinutes(),
+                ScheduleConfig::closeMinutes() - ScheduleConfig::SLOT_MINUTES);
+            if (durationMinutes_ > maxDurationMinutes()) {
+                durationMinutes_ = maxDurationMinutes();
+            }
+            reloadScheduleAndDependentViews();
+            emit dateTimeFilterChanged();
+        }
+    }
     reservationsModel_.setFilters(searchKeyword, statusFilter, channelFilter);
 }
 
@@ -1355,12 +1561,72 @@ bool AppController::updateReservationComment(int reservationId, const QString& n
     return true;
 }
 
+bool AppController::updateReservationPreorder(int reservationId, const QVariantList& items) {
+    if (!checkUnlocked()) return false;
+
+    std::vector<PreorderItem> parsedItems;
+    parsedItems.reserve(static_cast<size_t>(items.size()));
+    for (const QVariant& entry : items) {
+        const QVariantMap m = entry.toMap();
+        const int dishId = m.value(QStringLiteral("dishId")).toInt();
+        const int qty = m.value(QStringLiteral("quantity")).toInt();
+        if (dishId <= 0 || qty <= 0) {
+            continue;
+        }
+        PreorderItem pi;
+        pi.dishId = dishId;
+        pi.dishName = m.value(QStringLiteral("dishName")).toString();
+        pi.quantity = qty;
+        parsedItems.push_back(std::move(pi));
+    }
+
+    auto res = reservationService_.updatePreorder(reservationId, parsedItems);
+    if (!res.isOk()) {
+        showToast(res.error(), QStringLiteral("error"));
+        return false;
+    }
+
+    refreshAll();
+
+    const ReservationInfo updated = reservationRepo_.getReservationById(reservationId);
+    const TableInfo tbl = tableRepo_.getTableById(updated.tableId);
+    const Money preTotal = PricingService::calculatePreorderTotal(updated.preorder, updated.channel);
+    const Money factTotal = PricingService::calculateFactBookingRevenue(updated, tbl);
+    int totalPortions = 0;
+    for (const auto& it : updated.preorder) {
+        totalPortions += it.quantity;
+    }
+
+    logAudit(QStringLiteral("Редактирование блюд брони"),
+             QStringLiteral("reservation"),
+             updated.bookingCode,
+             QString("Позиций: %1 (%2 шт.) • предзаказ %3 • итог визита %4")
+                 .arg(static_cast<int>(updated.preorder.size()))
+                 .arg(totalPortions)
+                 .arg(preTotal.format(), factTotal.format()));
+
+    if (updated.preorder.empty()) {
+        const QString sumSuffix = factTotal.isPositive()
+            ? QString(" (депозит стола: %1)").arg(factTotal.format())
+            : QStringLiteral(" (оплата по меню)");
+        showToast(
+            QString("Блюда по брони %1 очищены%2.").arg(updated.bookingCode, sumSuffix),
+            QStringLiteral("info"));
+    } else {
+        showToast(
+            QString("Блюда по брони %1 сохранены • Итого: %2").arg(updated.bookingCode, factTotal.format()),
+            QStringLiteral("success"));
+    }
+    return true;
+}
+
 QVariantMap AppController::getReservationDetails(int reservationId) const {
     if (isLocked_) {
         return QVariantMap{{QStringLiteral("found"), false}};
     }
     const ReservationInfo r = reservationRepo_.getReservationById(reservationId);
     const TableInfo t = tableRepo_.getTableById(r.tableId);
+    const GuestProfile gp = (r.id > 0) ? resolveGuestProfileForReservation(r) : GuestProfile{};
     const Money rawSub = PricingService::calculateRawPreorderSubtotal(r.preorder);
     const Money discAmt = PricingService::calculateDiscountAmount(r.preorder, r.channel);
     const Money preTotal = PricingService::calculatePreorderTotal(r.preorder, r.channel);
@@ -1368,12 +1634,17 @@ QVariantMap AppController::getReservationDetails(int reservationId) const {
 
     QVariantList itemsList;
     for (const auto& item : r.preorder) {
+        const DishInfo liveDish = dishRepo_.getDishById(item.dishId);
         QVariantMap im;
         im[QStringLiteral("dishId")] = item.dishId;
         im[QStringLiteral("dishName")] = item.dishName;
         im[QStringLiteral("quantity")] = item.quantity;
+        im[QStringLiteral("unitPriceMinor")] = item.unitPrice.minor();
         im[QStringLiteral("unitPriceText")] = item.unitPrice.format();
         im[QStringLiteral("lineTotalText")] = item.lineTotal().format();
+        im[QStringLiteral("category")] = liveDish.category;
+        im[QStringLiteral("photoUrl")] = resolveDishPhotoUrl(item.dishId, liveDish.imagePath);
+        im[QStringLiteral("isActive")] = (liveDish.id > 0 && liveDish.isActive);
         itemsList.push_back(im);
     }
 
@@ -1383,6 +1654,12 @@ QVariantMap AppController::getReservationDetails(int reservationId) const {
     m[QStringLiteral("bookingCode")] = r.bookingCode;
     m[QStringLiteral("guestName")] = r.guestName;
     m[QStringLiteral("guestPhone")] = r.guestPhone;
+    m[QStringLiteral("guestIsVip")] = (gp.id > 0 && gp.isVip);
+    m[QStringLiteral("guestIsBlacklisted")] = (gp.id > 0 && gp.isBlacklisted);
+    m[QStringLiteral("guestNotes")] = gp.id > 0 ? gp.notes : QString{};
+    m[QStringLiteral("guestHasAllergy")] = (gp.id > 0 && gp.hasAllergyWarning()) ||
+                                           GuestProfile::textHasAllergyKeyword(r.comment);
+    m[QStringLiteral("isOverdue")] = r.isOverdueAt(QDate::currentDate(), QTime::currentTime());
     m[QStringLiteral("visitDate")] = r.visitDate.toString("yyyy-MM-dd");
     m[QStringLiteral("startMinutes")] = r.startMinutes;
     m[QStringLiteral("durationMinutes")] = r.durationMinutes;
@@ -1395,14 +1672,27 @@ QVariantMap AppController::getReservationDetails(int reservationId) const {
     m[QStringLiteral("channelLabel")] = channelToRussianLabel(r.channel);
     m[QStringLiteral("status")] = statusToDbString(r.status);
     m[QStringLiteral("statusLabel")] = statusToRussianLabel(r.status);
+    m[QStringLiteral("canCheckIn")] = canTransitionStatus(r.status, ReservationStatus::Seated) && r.status != ReservationStatus::Seated;
+    m[QStringLiteral("canCheckOut")] = canTransitionStatus(r.status, ReservationStatus::Completed) && r.status != ReservationStatus::Completed;
+    m[QStringLiteral("canCancel")] = canTransitionStatus(r.status, ReservationStatus::Cancelled) && r.status != ReservationStatus::Cancelled;
+    m[QStringLiteral("canReschedule")] = (r.status == ReservationStatus::Confirmed || r.status == ReservationStatus::Seated);
+    m[QStringLiteral("canMarkNoShow")] = (r.status == ReservationStatus::Confirmed);
+    m[QStringLiteral("canEditPreorder")] = (r.status == ReservationStatus::Confirmed || r.status == ReservationStatus::Seated);
     m[QStringLiteral("occasion")] = r.occasion;
     m[QStringLiteral("comment")] = r.comment;
+    m[QStringLiteral("minDepositMinor")] = t.minDeposit.minor();
     m[QStringLiteral("hasDeposit")] = t.minDeposit.isPositive();
     m[QStringLiteral("depositApplied")] = (r.status != ReservationStatus::Cancelled &&
                                            t.minDeposit.isPositive() &&
                                            t.minDeposit > preTotal);
     m[QStringLiteral("depositText")] = t.minDeposit.isPositive() ? t.minDeposit.format() : QStringLiteral("Без обязательного депозита");
     m[QStringLiteral("hasPreorder")] = !r.preorder.empty();
+    int totalPortions = 0;
+    for (const auto& item : r.preorder) {
+        totalPortions += item.quantity;
+    }
+    m[QStringLiteral("totalPortions")] = totalPortions;
+    m[QStringLiteral("hasDiscount")] = discAmt.isPositive();
     m[QStringLiteral("rawSubtotalText")] = rawSub.format();
     m[QStringLiteral("discountPercent")] = (r.channel == BookingChannel::Online) ? PricingService::activeOnlineDiscountPercent() : 0;
     m[QStringLiteral("discountAmountText")] = discAmt.format();
@@ -1668,7 +1958,7 @@ void AppController::applyRecommendedMenuSet(int row) {
 
     preorderCartModel_.clear();
     for (const auto& d : liveDishes) {
-        preorderCartModel_.addDish(d.id, d.name, d.price.minor(), 1);
+        preorderCartModel_.addDish(d.id, d.name, d.price.minor(), 1, d.category, d.imagePath);
     }
     setCurrentPage(1);
     showToast(
@@ -1865,7 +2155,7 @@ bool AppController::saveDish(int dishId,
             showToast(res.error(), QStringLiteral("error"));
             return false;
         }
-        preorderCartModel_.updateDishInfo(d.id, d.name, d.price.minor());
+        preorderCartModel_.updateDishInfo(d.id, d.name, d.price.minor(), d.category, d.imagePath);
         menuSetModel_.updateDishPresentation(d.id, d.name, d.category, d.imagePath);
         reloadDishesView();
         logAudit(QStringLiteral("Обновлено блюдо"),
@@ -2224,6 +2514,34 @@ bool AppController::createManualBackup() {
     return true;
 }
 
+void AppController::resetAllFilters() {
+    reviewFilterTableId_ = 0;
+    reviewFilterDishId_ = 0;
+    if (capacityFilter_ != 0) {
+        capacityFilter_ = 0;
+        floorModel_.setCapacityFilter(0);
+        emit capacityFilterChanged();
+    }
+    if (!floorSearchQuery_.isEmpty()) {
+        floorSearchQuery_.clear();
+        floorModel_.setSearchQuery(QString{});
+        emit floorSearchQueryChanged();
+    }
+    if (floorEditMode_) {
+        floorEditMode_ = false;
+        emit floorEditModeChanged();
+    }
+    if (floorExpandedMode_) {
+        floorExpandedMode_ = false;
+        emit floorExpandedModeChanged();
+    }
+    reservationsModel_.setFilters(QString{}, QStringLiteral("all"), QStringLiteral("all"));
+    guestModel_.setFilters(QString{}, QStringLiteral("all"));
+    dishModel_.setFilters(QString{}, QString{}, QString{}, 0.0);
+    auditModel_.setSearchKeyword(QString{});
+    emit filtersReset();
+}
+
 bool AppController::restoreBackup(const QString& backupEntry) {
     if (!requireManager(QStringLiteral("Восстановление базы данных"))) {
         return false;
@@ -2246,6 +2564,7 @@ bool AppController::restoreBackup(const QString& backupEntry) {
 
     preorderCartModel_.forceClear();
     lastCancelledReservationId_ = 0;
+    resetAllFilters();
 
     applyRestaurantSettings(settingsRepo_.loadSettings());
     refreshDefaultPinsFlag();
@@ -2280,6 +2599,60 @@ bool AppController::restoreBackup(const QString& backupEntry) {
     return true;
 }
 
+bool AppController::resetDemoDataToToday() {
+    if (!requireManager(QStringLiteral("Обновление демо-данных на сегодня"))) {
+        return false;
+    }
+
+    const bool hasFileDb = !db_.filePath().isEmpty() && db_.filePath() != QStringLiteral(":memory:");
+    const QDate today = QDate::currentDate();
+    auto res = db_.resetDemoDataForDate(today);
+    if (!res.isOk()) {
+        showToast(res.error(), QStringLiteral("error"));
+        return false;
+    }
+
+    preorderCartModel_.forceClear();
+    lastCancelledReservationId_ = 0;
+
+    // Сбрасываем активные фильтры и режим конструктора, чтобы новая демо-смена сразу отображалась целиком
+    resetAllFilters();
+
+    applyRestaurantSettings(settingsRepo_.loadSettings());
+    selectedDate_ = today;
+    selectedMinutes_ = std::clamp(
+        19 * 60,
+        ScheduleConfig::openMinutes(),
+        ScheduleConfig::closeMinutes() - ScheduleConfig::SLOT_MINUTES);
+    durationMinutes_ = std::clamp(120, ScheduleConfig::MIN_DURATION_MINUTES, maxDurationMinutes());
+    selectedTableId_ = 1;
+    draftTableId_ = 1;
+
+    refreshDefaultPinsFlag();
+    refreshAll();
+    emit settingsChanged();
+    emit dateTimeFilterChanged();
+    emit draftBookingChanged();
+    emit backupsChanged();
+
+    const QString backupNote = hasFileDb
+        ? QStringLiteral(", создан страховочный бэкап")
+        : QStringLiteral(", режим БД в памяти");
+    logAudit(QStringLiteral("Сброс демо-данных на сегодня"),
+             QStringLiteral("database"),
+             today.toString("yyyy-MM-dd"),
+             QString("Создана свежая демо-смена на %1 (сотрудники и журнал аудита сохранены%2)")
+                 .arg(today.toString("yyyy-MM-dd"), backupNote));
+
+    showToast(
+        hasFileDb
+            ? QString("Демо-данные обновлены на сегодня (%1). Страховочная копия сохранена.")
+                  .arg(today.toString("yyyy-MM-dd"))
+            : QString("Демо-данные обновлены на сегодня (%1).").arg(today.toString("yyyy-MM-dd")),
+        QStringLiteral("success"));
+    return true;
+}
+
 void AppController::setAuditSearch(const QString& keyword) {
     if (isLocked_) return;
     auditModel_.setSearchKeyword(keyword);
@@ -2291,7 +2664,9 @@ QVariantList AppController::globalSearch(const QString& query) const {
     }
     const QString q = query.trimmed().toLower();
     const QString qDigits = PhoneUtils::normalizePhone(query);
+    const ParsedQrPass parsedQr = QrPassUtils::parseQrPass(query);
     QVariantList out;
+    QSet<int> addedReservationIds;
 
     auto pushItem = [&](const QString& kind,
                         const QString& icon,
@@ -2300,7 +2675,10 @@ QVariantList AppController::globalSearch(const QString& query) const {
                         const QString& badge,
                         int targetId,
                         int extraId = 0,
-                        const QString& actionKey = QString{}) {
+                        const QString& actionKey = QString{},
+                        const QString& visitDate = QString{},
+                        int reservationId = 0,
+                        int tableId = 0) {
         if (out.size() >= 18) return;
         QVariantMap m;
         m[QStringLiteral("kind")] = kind;
@@ -2311,8 +2689,76 @@ QVariantList AppController::globalSearch(const QString& query) const {
         m[QStringLiteral("targetId")] = targetId;
         m[QStringLiteral("extraId")] = extraId;
         m[QStringLiteral("actionKey")] = actionKey;
+        if (!visitDate.isEmpty()) {
+            m[QStringLiteral("visitDate")] = visitDate;
+        }
+        if (reservationId > 0) {
+            m[QStringLiteral("reservationId")] = reservationId;
+        }
+        if (tableId > 0) {
+            m[QStringLiteral("tableId")] = tableId;
+        }
         out.push_back(m);
     };
+
+    // 0. Распознавание ISO QR-пропуска (OLKHA|BK-XXXX|YYYY-MM-DD|HH:MM|TABLE|AMOUNT) — работает на любую дату смены!
+    if (parsedQr.isQrPass) {
+        const ReservationInfo qrRes = reservationRepo_.getReservationByBookingCode(parsedQr.bookingCode);
+        if (qrRes.id > 0) {
+            const QString resDateStr = qrRes.visitDate.toString("yyyy-MM-dd");
+            if (qrRes.status == ReservationStatus::Confirmed) {
+                pushItem(QStringLiteral("action"),
+                         QStringLiteral("qr"),
+                         QString("Посадить по QR-пропуску (Check-in) • %1 — %2").arg(qrRes.bookingCode, qrRes.guestName),
+                         QString("%1 • %2 • Стол [%3] • %4 чел. • Enter для мгновенной посадки")
+                             .arg(resDateStr, qrRes.intervalString(), qrRes.tableCode)
+                             .arg(qrRes.partySize),
+                         QStringLiteral("QR CHECK-IN"),
+                         qrRes.id,
+                         qrRes.startMinutes,
+                         QStringLiteral("qr_checkin"),
+                         resDateStr,
+                         qrRes.id,
+                         qrRes.tableId);
+            }
+            pushItem(QStringLiteral("reservation"),
+                     QStringLiteral("qr"),
+                     QString("%1 • %2 (%3)").arg(qrRes.bookingCode, qrRes.guestName, qrRes.intervalString()),
+                     QString("%1 • Стол [%2] • %3 чел. • %4")
+                         .arg(resDateStr, qrRes.tableCode)
+                         .arg(qrRes.partySize)
+                         .arg(statusToRussianLabel(qrRes.status)),
+                     qrRes.visitDate != selectedDate_ ? resDateStr : QStringLiteral("QR-ПРОПУСК"),
+                     qrRes.tableId,
+                     qrRes.startMinutes,
+                     QString{},
+                     resDateStr,
+                     qrRes.id,
+                     qrRes.tableId);
+            addedReservationIds.insert(qrRes.id);
+        }
+    } else if (q.startsWith(QLatin1String("bk-")) && q.size() >= 4) {
+        // Точный кросс-датовый поиск по коду брони (BK-1002), даже если открыта другая дата
+        const ReservationInfo codeRes = reservationRepo_.getReservationByBookingCode(query.trimmed().toUpper());
+        if (codeRes.id > 0) {
+            const QString resDateStr = codeRes.visitDate.toString("yyyy-MM-dd");
+            pushItem(QStringLiteral("reservation"),
+                     QStringLiteral("calendar"),
+                     QString("%1 • %2 (%3)").arg(codeRes.bookingCode, codeRes.guestName, codeRes.intervalString()),
+                     QString("%1 • Стол [%2] • %3 чел. • %4")
+                         .arg(resDateStr, codeRes.tableCode)
+                         .arg(codeRes.partySize)
+                         .arg(statusToRussianLabel(codeRes.status)),
+                     codeRes.visitDate != selectedDate_ ? resDateStr : QStringLiteral("БРОНЬ"),
+                     codeRes.tableId,
+                     codeRes.startMinutes,
+                     QString{},
+                     resDateStr,
+                     codeRes.id,
+                     codeRes.tableId);
+            addedReservationIds.insert(codeRes.id);
+        }
+    }
 
     // 1. Быстрые операционные команды
     struct QuickAction {
@@ -2331,7 +2777,7 @@ QVariantList AppController::globalSearch(const QString& query) const {
         {QStringLiteral("toggle_heatmap"), QStringLiteral("layers"),
          floorHeatmapMode_ ? QStringLiteral("Вернуть режим статусов 2D-карты") : QStringLiteral("Включить тепловую карту выручки столов"),
          QStringLiteral("Визуализация доходности и загрузки каждого столика на чертеже зала"),
-         QStringLiteral("АНАЛИТИКА"), QStringLiteral("тепловая карта выручка доход популярность heatmap")},
+         QStringLiteral("АНАЛИТИКА"), QStringLiteral("тепловая карта теплокарта выручка доход популярность heatmap")},
         {QStringLiteral("new_booking"), QStringLiteral("calendar"),
          QStringLiteral("Оформить новое бронирование или посадку Walk-in"),
          QStringLiteral("Переход к форме записи гостя и корзине предзаказа"),
@@ -2358,7 +2804,7 @@ QVariantList AppController::globalSearch(const QString& query) const {
 
     // 2. Бронирования активного дня (по полному списку дня, независимо от фильтров Журнала)
     for (const auto& r : currentSchedule_.reservations()) {
-        if (r.status == ReservationStatus::Cancelled) continue;
+        if (r.status == ReservationStatus::Cancelled || addedReservationIds.contains(r.id)) continue;
         const bool match = q.isEmpty()
             ? (r.status == ReservationStatus::Confirmed || r.status == ReservationStatus::Seated)
             : (r.bookingCode.toLower().contains(q) ||
@@ -2367,13 +2813,19 @@ QVariantList AppController::globalSearch(const QString& query) const {
                r.tableCode.toLower().contains(q) ||
                (!qDigits.isEmpty() && PhoneUtils::normalizePhone(r.guestPhone).contains(qDigits)));
         if (match) {
+            const QString resDateStr = r.visitDate.toString("yyyy-MM-dd");
             pushItem(QStringLiteral("reservation"),
                      QStringLiteral("calendar"),
                      QString("%1 • %2 (%3)").arg(r.bookingCode, r.guestName, r.intervalString()),
                      QString("Стол [%1] • %2 чел. • %3").arg(r.tableCode).arg(r.partySize).arg(statusToRussianLabel(r.status)),
                      QStringLiteral("БРОНЬ"),
                      r.tableId,
-                     r.startMinutes);
+                     r.startMinutes,
+                     QString{},
+                     resDateStr,
+                     r.id,
+                     r.tableId);
+            addedReservationIds.insert(r.id);
         }
     }
 

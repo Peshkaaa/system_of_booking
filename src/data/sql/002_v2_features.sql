@@ -14,18 +14,18 @@ ALTER TABLE dining_tables ADD COLUMN height_ratio REAL NOT NULL DEFAULT 0.20;
 ALTER TABLE dining_tables ADD COLUMN is_active    INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1));
 
 -- Обновляем архитектурные координаты и пропорции по вместимости для базовых 12 столов
-UPDATE dining_tables SET plan_x = 0.14, plan_y = 0.20, width_ratio = 0.16, height_ratio = 0.20 WHERE id = 1;
-UPDATE dining_tables SET plan_x = 0.37, plan_y = 0.20, width_ratio = 0.16, height_ratio = 0.20 WHERE id = 2;
-UPDATE dining_tables SET plan_x = 0.63, plan_y = 0.20, width_ratio = 0.19, height_ratio = 0.20 WHERE id = 3;
-UPDATE dining_tables SET plan_x = 0.86, plan_y = 0.20, width_ratio = 0.21, height_ratio = 0.21 WHERE id = 4;
-UPDATE dining_tables SET plan_x = 0.14, plan_y = 0.52, width_ratio = 0.19, height_ratio = 0.20 WHERE id = 5;
-UPDATE dining_tables SET plan_x = 0.38, plan_y = 0.52, width_ratio = 0.18, height_ratio = 0.20 WHERE id = 6;
-UPDATE dining_tables SET plan_x = 0.62, plan_y = 0.52, width_ratio = 0.21, height_ratio = 0.21 WHERE id = 7;
-UPDATE dining_tables SET plan_x = 0.87, plan_y = 0.52, width_ratio = 0.16, height_ratio = 0.19 WHERE id = 8;
-UPDATE dining_tables SET plan_x = 0.14, plan_y = 0.84, width_ratio = 0.20, height_ratio = 0.21 WHERE id = 9;
-UPDATE dining_tables SET plan_x = 0.37, plan_y = 0.84, width_ratio = 0.22, height_ratio = 0.22 WHERE id = 10;
-UPDATE dining_tables SET plan_x = 0.62, plan_y = 0.84, width_ratio = 0.19, height_ratio = 0.20 WHERE id = 11;
-UPDATE dining_tables SET plan_x = 0.87, plan_y = 0.84, width_ratio = 0.16, height_ratio = 0.19 WHERE id = 12;
+UPDATE dining_tables SET plan_x = 0.136, plan_y = 0.191, width_ratio = 0.132, height_ratio = 0.211 WHERE id = 1;
+UPDATE dining_tables SET plan_x = 0.354, plan_y = 0.191, width_ratio = 0.132, height_ratio = 0.211 WHERE id = 2;
+UPDATE dining_tables SET plan_x = 0.613, plan_y = 0.191, width_ratio = 0.171, height_ratio = 0.183 WHERE id = 3;
+UPDATE dining_tables SET plan_x = 0.846, plan_y = 0.191, width_ratio = 0.202, height_ratio = 0.191 WHERE id = 4;
+UPDATE dining_tables SET plan_x = 0.365, plan_y = 0.506, width_ratio = 0.171, height_ratio = 0.183 WHERE id = 5;
+UPDATE dining_tables SET plan_x = 0.616, plan_y = 0.503, width_ratio = 0.138, height_ratio = 0.220 WHERE id = 6;
+UPDATE dining_tables SET plan_x = 0.637, plan_y = 0.811, width_ratio = 0.186, height_ratio = 0.189 WHERE id = 7;
+UPDATE dining_tables SET plan_x = 0.854, plan_y = 0.480, width_ratio = 0.141, height_ratio = 0.163 WHERE id = 8;
+UPDATE dining_tables SET plan_x = 0.138, plan_y = 0.809, width_ratio = 0.180, height_ratio = 0.186 WHERE id = 9;
+UPDATE dining_tables SET plan_x = 0.394, plan_y = 0.820, width_ratio = 0.213, height_ratio = 0.194 WHERE id = 10;
+UPDATE dining_tables SET plan_x = 0.112, plan_y = 0.506, width_ratio = 0.166, height_ratio = 0.183 WHERE id = 11;
+UPDATE dining_tables SET plan_x = 0.854, plan_y = 0.703, width_ratio = 0.141, height_ratio = 0.163 WHERE id = 12;
 
 -- 3. Пересобираем reservations: nullable guest_id для анонимных walk-in и поддержка ночных смен (0..1800 мин)
 CREATE TABLE reservations_v2 (

@@ -29,6 +29,7 @@ qt_add_qml_module(olkha_ui
         components/OSpinBox.qml
         components/OKpiCard.qml
         components/OToast.qml
+        components/OToolTip.qml
         components/OEmptyState.qml
         components/OCalendarPopup.qml
         components/BarChart.qml
@@ -45,6 +46,7 @@ qt_add_qml_module(olkha_ui
         dialogs/CommentDialog.qml
         dialogs/ReceiptDialog.qml
         dialogs/DishEditorDialog.qml
+        dialogs/PreorderEditorDialog.qml
         pages/FloorPage.qml
         pages/BookingPage.qml
         pages/RecommendPage.qml

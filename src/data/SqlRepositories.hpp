@@ -48,9 +48,11 @@ public:
     [[nodiscard]] std::vector<ReservationInfo> getAllReservations() const override;
     [[nodiscard]] std::vector<ReservationInfo> getReservationsByGuestId(int guestId) const override;
     [[nodiscard]] ReservationInfo getReservationById(int id) const override;
+    [[nodiscard]] ReservationInfo getReservationByBookingCode(const QString& bookingCode) const override;
     [[nodiscard]] Result<int> insertReservation(const ReservationInfo& res, QString& outBookingCode) override;
     [[nodiscard]] StatusResult updateStatus(int reservationId, ReservationStatus newStatus) override;
     [[nodiscard]] StatusResult updateComment(int reservationId, const QString& newComment) override;
+    [[nodiscard]] StatusResult updatePreorder(int reservationId, const std::vector<PreorderItem>& items) override;
     [[nodiscard]] StatusResult updateSchedule(int reservationId,
                                               int newTableId,
                                               const QDate& newDate,
@@ -129,6 +131,7 @@ public:
     explicit SqlStaffRepository(Database& db);
     [[nodiscard]] std::vector<StaffUser> getAllStaff(bool includeInactive = false) const override;
     [[nodiscard]] StaffUser authenticateByPin(const QString& plainPin) const override;
+    [[nodiscard]] StaffUser authenticateStaffByPin(int staffId, const QString& plainPin) const override;
     [[nodiscard]] bool hasDefaultDemoPins() const override;
     [[nodiscard]] Result<int> addStaff(const QString& name, StaffRole role, const QString& plainPin) override;
     [[nodiscard]] StatusResult updateStaffPin(int staffId, const QString& newPlainPin) override;

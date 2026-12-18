@@ -13,10 +13,15 @@
 #include <QVariantList>
 #include <QVariantMap>
 
+class TestApp;
+class TestQml;
+
 namespace Olkha {
 
 class AppController : public QObject {
     Q_OBJECT
+    friend class ::TestApp;
+    friend class ::TestQml;
 
     // Навигация и тема (страницы 0..6)
     Q_PROPERTY(int currentPage READ currentPage WRITE setCurrentPage NOTIFY currentPageChanged)
@@ -25,11 +30,15 @@ class AppController : public QObject {
 
     // Авторизация персонала и права доступа
     Q_PROPERTY(bool isLocked READ isLocked NOTIFY authChanged)
+    Q_PROPERTY(int currentStaffId READ currentStaffId NOTIFY authChanged)
     Q_PROPERTY(QString currentStaffName READ currentStaffName NOTIFY authChanged)
     Q_PROPERTY(QString currentStaffRole READ currentStaffRole NOTIFY authChanged)
     Q_PROPERTY(QString currentStaffRoleLabel READ currentStaffRoleLabel NOTIFY authChanged)
     Q_PROPERTY(bool isManager READ isManager NOTIFY authChanged)
     Q_PROPERTY(bool hasDefaultDemoPins READ hasDefaultDemoPins NOTIFY authChanged)
+    Q_PROPERTY(int pinLockoutSecondsRemaining READ pinLockoutSecondsRemaining NOTIFY pinLockoutChanged)
+    Q_PROPERTY(int pinFailedAttempts READ pinFailedAttempts NOTIFY pinLockoutChanged)
+    Q_PROPERTY(QString pinErrorMessage READ pinErrorMessage NOTIFY pinLockoutChanged)
 
     // Параметры ресторана и расписания (включая ночные смены до 06:00 +1)
     Q_PROPERTY(QString restaurantName READ restaurantName NOTIFY settingsChanged)
@@ -47,11 +56,12 @@ class AppController : public QObject {
     Q_PROPERTY(int dbSchemaVersion READ dbSchemaVersion CONSTANT)
     Q_PROPERTY(QStringList backupFiles READ backupFiles NOTIFY backupsChanged)
 
-    // Режимы экрана Зала (0 = 2D-план, 1 = Шахматка дня; Конструктор зала Drag&Drop; Тепловая карта; Живая лента)
+    // Режимы экрана Зала (0 = 2D-план, 1 = Шахматка дня; Конструктор зала Drag&Drop; Тепловая карта; Живая лента; Развёрнутый режим)
     Q_PROPERTY(int floorViewMode READ floorViewMode WRITE setFloorViewMode NOTIFY floorViewModeChanged)
     Q_PROPERTY(bool floorEditMode READ floorEditMode WRITE setFloorEditMode NOTIFY floorEditModeChanged)
     Q_PROPERTY(bool floorHeatmapMode READ floorHeatmapMode WRITE setFloorHeatmapMode NOTIFY floorHeatmapModeChanged)
     Q_PROPERTY(bool floorLiveFeedOpen READ floorLiveFeedOpen WRITE setFloorLiveFeedOpen NOTIFY floorLiveFeedOpenChanged)
+    Q_PROPERTY(bool floorExpandedMode READ floorExpandedMode WRITE setFloorExpandedMode NOTIFY floorExpandedModeChanged)
 
     // Глобальный фильтр времени («Машина времени» с шагом 30 минут)
     Q_PROPERTY(QString selectedDate READ selectedDate WRITE setSelectedDate NOTIFY dateTimeFilterChanged)
@@ -153,11 +163,15 @@ public:
 
     // Авторизация и права доступа
     [[nodiscard]] bool isLocked() const noexcept { return isLocked_; }
+    [[nodiscard]] int currentStaffId() const noexcept { return currentStaff_.id; }
     [[nodiscard]] QString currentStaffName() const { return currentStaff_.name; }
     [[nodiscard]] QString currentStaffRole() const { return staffRoleToDbString(currentStaff_.role); }
     [[nodiscard]] QString currentStaffRoleLabel() const { return staffRoleToRussianLabel(currentStaff_.role); }
     [[nodiscard]] bool isManager() const noexcept { return !isLocked_ && currentStaff_.role == StaffRole::Manager; }
     [[nodiscard]] bool hasDefaultDemoPins() const noexcept { return hasDefaultDemoPins_; }
+    [[nodiscard]] int pinLockoutSecondsRemaining() const noexcept { return pinLockoutSecondsRemaining_; }
+    [[nodiscard]] int pinFailedAttempts() const noexcept { return failedPinAttempts_; }
+    [[nodiscard]] QString pinErrorMessage() const { return pinErrorMessage_; }
 
     // Настройки ресторана и БД
     [[nodiscard]] QString restaurantName() const { return restaurantSettings_.restaurantName; }
@@ -187,6 +201,9 @@ public:
 
     [[nodiscard]] bool floorLiveFeedOpen() const noexcept { return floorLiveFeedOpen_; }
     void setFloorLiveFeedOpen(bool open);
+
+    [[nodiscard]] bool floorExpandedMode() const noexcept { return floorExpandedMode_; }
+    void setFloorExpandedMode(bool expanded);
 
     // Фильтр даты и времени
     [[nodiscard]] QString selectedDate() const { return selectedDate_.toString("yyyy-MM-dd"); }
@@ -300,8 +317,10 @@ public:
     // ========================================================================
 
     // Авторизация по PIN-коду
+    Q_INVOKABLE bool loginStaffWithPin(int staffId, const QString& pin);
     Q_INVOKABLE bool loginWithPin(const QString& pin);
     Q_INVOKABLE bool trySilentPinLogin(const QString& pin, const QString& preferredStaffName = QString{});
+    Q_INVOKABLE void clearPinError();
     Q_INVOKABLE void lockTerminal();
 
     // Обновление и навигация по времени / календарю
@@ -374,6 +393,7 @@ public:
                                            int newStartMinutes,
                                            int newDurationMinutes);
     Q_INVOKABLE bool updateReservationComment(int reservationId, const QString& newComment);
+    Q_INVOKABLE bool updateReservationPreorder(int reservationId, const QVariantList& items);
     Q_INVOKABLE QVariantMap getReservationDetails(int reservationId) const;
     Q_INVOKABLE QVariantMap encodeQrCode(const QString& text) const;
     Q_INVOKABLE QString formatReceiptText(int reservationId) const;
@@ -461,6 +481,7 @@ public:
     Q_INVOKABLE bool toggleStaffActive(int staffId, bool active);
     Q_INVOKABLE bool createManualBackup();
     Q_INVOKABLE bool restoreBackup(const QString& backupEntry);
+    Q_INVOKABLE bool resetDemoDataToToday();
     Q_INVOKABLE void setAuditSearch(const QString& keyword);
 
     // Глобальный командный поиск (Ctrl+K)
@@ -478,12 +499,14 @@ signals:
     void isDarkThemeChanged();
     void sidebarCollapsedChanged();
     void authChanged();
+    void pinLockoutChanged();
     void settingsChanged();
     void backupsChanged();
     void floorViewModeChanged();
     void floorEditModeChanged();
     void floorHeatmapModeChanged();
     void floorLiveFeedOpenChanged();
+    void floorExpandedModeChanged();
     void dateTimeFilterChanged();
     void clockTicked();
     void capacityFilterChanged();
@@ -493,6 +516,7 @@ signals:
     void analyticsChanged();
     void guestsSummaryChanged();
     void draftBookingChanged();
+    void filtersReset();
     void toastChanged();
 
 private:
@@ -516,12 +540,16 @@ private:
     void reloadAnalyticsView();
     void refreshDefaultPinsFlag();
     bool completePinLogin(const StaffUser& user);
+    void recordFailedPinAttempt(int targetStaffId, const QString& targetStaffName, StaffRole targetRole);
+    void resetPinFailureState();
+    void advancePinLockoutForTest(int seconds);
     void reloadDishesView();
     void reloadReviewsView();
     void reloadWaitlistView();
     void reloadGuestsView();
     void reloadStaffView();
     void reloadAuditView();
+    void resetAllFilters();
 
     Database& db_;
     SqlTableRepository tableRepo_;
@@ -542,11 +570,16 @@ private:
 
     // Настройки и авторизация
     [[nodiscard]] QString dishPhotosDir() const;
+    [[nodiscard]] GuestProfile resolveGuestProfileForReservation(const ReservationInfo& r) const;
 
     RestaurantSettings restaurantSettings_;
     StaffUser currentStaff_;
     bool isLocked_ = false;
     bool hasDefaultDemoPins_ = false;
+    int failedPinAttempts_ = 0;
+    int pinLockoutSecondsRemaining_ = 0;
+    QString pinErrorMessage_;
+    QTimer pinLockoutTimer_;
 
     // Состояние сессии
     int currentPage_ = 0;
@@ -556,6 +589,7 @@ private:
     bool floorEditMode_ = false;
     bool floorHeatmapMode_ = false;
     bool floorLiveFeedOpen_ = false;
+    bool floorExpandedMode_ = false;
     QDate selectedDate_;
     int selectedMinutes_ = 19 * 60; // 19:00
     int durationMinutes_ = 120;     // 2 ч.

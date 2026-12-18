@@ -69,6 +69,7 @@ public:
     [[nodiscard]] Result<QString> createBackup(int maxBackups = 7,
                                                const QString& protectedFileName = QString{});
     [[nodiscard]] StatusResult restoreFromBackup(const QString& backupFileName);
+    [[nodiscard]] StatusResult resetDemoDataForDate(const QDate& referenceDate = QDate::currentDate());
     [[nodiscard]] QStringList listBackups() const;
 
     [[nodiscard]] static QString resolveDefaultDatabasePath();
@@ -87,8 +88,10 @@ private:
     QSqlDatabase db_;
 
     [[nodiscard]] StatusResult runMigrations();
+    [[nodiscard]] Result<QString> loadSeedSqlForDate(const QDate& referenceDate) const;
     [[nodiscard]] StatusResult runSeedIfEmpty(const QDate& referenceDate);
     void backfillNormalizedGuestPhones();
+    void migrateLegacyFloorLayoutIfUntouched();
     void ensureDefaultStaffSeeded();
 };
 

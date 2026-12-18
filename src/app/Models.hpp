@@ -173,13 +173,18 @@ public:
         OccasionRole,
         CommentRole,
         PreorderSummaryRole,
+        PreorderCountRole,
         TotalAmountTextRole,
         CanCheckInRole,
         CanCheckOutRole,
         CanCancelRole,
         CanRescheduleRole,
         CanMarkNoShowRole,
-        IsOverdueRole
+        CanEditPreorderRole,
+        IsOverdueRole,
+        GuestIsVipRole,
+        GuestNotesRole,
+        GuestHasAllergyRole
     };
 
     explicit ReservationListModel(QObject* parent = nullptr);
@@ -189,7 +194,9 @@ public:
     QHash<int, QByteArray> roleNames() const override;
 
     void setReservations(std::vector<ReservationInfo> allReservations,
-                         const QMap<int, TableInfo>& tablesById);
+                         const QMap<int, TableInfo>& tablesById,
+                         const QMap<int, GuestProfile>& guestsById = {},
+                         const QMap<QString, GuestProfile>& guestsByPhone = {});
     void setFilters(const QString& searchKeyword,
                     const QString& statusFilter,
                     const QString& channelFilter);
@@ -203,10 +210,13 @@ signals:
 
 private:
     void rebuildFiltered();
+    [[nodiscard]] GuestProfile guestForReservation(const ReservationInfo& r) const;
 
     std::vector<ReservationInfo> all_;
     std::vector<ReservationInfo> filtered_;
     QMap<int, TableInfo> tablesById_;
+    QMap<int, GuestProfile> guestsById_;
+    QMap<QString, GuestProfile> guestsByPhone_;
     QString searchKeyword_;
     QString statusFilter_;
     QString channelFilter_;
@@ -263,7 +273,9 @@ public:
         DishNameRole,
         UnitPriceTextRole,
         QuantityRole,
-        LineTotalTextRole
+        LineTotalTextRole,
+        CategoryRole,
+        PhotoUrlRole
     };
 
     explicit PreorderCartModel(QObject* parent = nullptr);
@@ -275,6 +287,7 @@ public:
     [[nodiscard]] bool isOnline() const noexcept { return isOnline_; }
     void setIsOnline(bool online);
     void setLocked(bool locked) noexcept { locked_ = locked; }
+    void setCustomPhotosDir(const QString& dirPath);
     void notifyPricingParametersChanged();
 
     [[nodiscard]] int totalDishesCount() const noexcept;
@@ -282,13 +295,22 @@ public:
     [[nodiscard]] QString discountText() const;
     [[nodiscard]] QString finalTotalText() const;
 
-    Q_INVOKABLE void addDish(int dishId, const QString& dishName, qint64 unitPriceMinor, int quantity = 1);
+    Q_INVOKABLE void addDish(int dishId,
+                             const QString& dishName,
+                             qint64 unitPriceMinor,
+                             int quantity = 1,
+                             const QString& category = QString{},
+                             const QString& imagePath = QString{});
     Q_INVOKABLE void changeQuantityAt(int row, int delta);
     Q_INVOKABLE void removeAt(int row);
     Q_INVOKABLE void clear();
 
     void removeByDishId(int dishId);
-    void updateDishInfo(int dishId, const QString& dishName, qint64 unitPriceMinor);
+    void updateDishInfo(int dishId,
+                        const QString& dishName,
+                        qint64 unitPriceMinor,
+                        const QString& category = QString{},
+                        const QString& imagePath = QStringLiteral("__KEEP__"));
     void forceClear();
 
     [[nodiscard]] const std::vector<PreorderItem>& items() const noexcept { return items_; }
@@ -297,7 +319,13 @@ signals:
     void cartChanged();
 
 private:
+    struct DishVisualMeta {
+        QString category;
+        QString imagePath;
+    };
     std::vector<PreorderItem> items_;
+    QMap<int, DishVisualMeta> dishMeta_;
+    QString customPhotosDir_;
     bool isOnline_ = true;
     bool locked_ = false;
 };
@@ -612,6 +640,7 @@ public:
     QHash<int, QByteArray> roleNames() const override;
 
     void setStaff(std::vector<StaffUser> staff);
+    Q_INVOKABLE QVariantMap preferredActiveStaff(int preferredId = 0) const;
 
 signals:
     void countChanged();

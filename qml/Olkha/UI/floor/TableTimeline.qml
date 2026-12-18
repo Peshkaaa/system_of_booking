@@ -7,9 +7,14 @@ Item {
     property var slotModel: null
     property string tableCode: "W1"
     property int tableId: 1
+    property bool showZoomControls: false
+    property real zoomFactor: 1.0
     signal slotClicked(int startMinutes)
+    signal zoomOutRequested()
+    signal zoomResetRequested()
+    signal zoomInRequested()
 
-    implicitHeight: 62
+    implicitHeight: 66
 
     Rectangle {
         anchors.fill: parent
@@ -59,6 +64,77 @@ Item {
                         spacing: 4
                         Rectangle { width: 8; height: 8; radius: 4; color: Theme.statusSeated }
                         Text { text: "Занят"; color: Theme.textMuted; font.family: Theme.fontFamily; font.pixelSize: Theme.fontXs }
+                    }
+                }
+
+                Rectangle {
+                    visible: root.showZoomControls
+                    width: 1
+                    height: 16
+                    color: Theme.border
+                }
+
+                // Компактный пульт масштабирования 2D-чертежа (не перекрывает схему и вход «▲ ВХОД • ХОСТЕС»)
+                RowLayout {
+                    visible: root.showZoomControls
+                    spacing: 2
+
+                    OButton {
+                        objectName: "floorZoomOutBtn"
+                        compact: true
+                        implicitWidth: 24
+                        implicitHeight: 22
+                        Layout.minimumWidth: 24
+                        variant: "ghost"
+                        iconName: "zoom-out"
+                        tooltipText: "Уменьшить масштаб (Ctrl + колесо)"
+                        onClicked: root.zoomOutRequested()
+                    }
+
+                    Rectangle {
+                        radius: 5
+                        color: zoomResetMouse.containsMouse ? Theme.surfaceHover : Theme.surface
+                        border.width: 1
+                        border.color: root.zoomFactor !== 1.0 ? Qt.alpha(Theme.accent, 0.55) : Theme.borderSubtle
+                        implicitWidth: zoomPctTxt.implicitWidth + 10
+                        implicitHeight: 22
+
+                        Text {
+                            id: zoomPctTxt
+                            anchors.centerIn: parent
+                            text: Math.round(root.zoomFactor * 100) + "%"
+                            color: root.zoomFactor !== 1.0 ? Theme.accent : Theme.textSecondary
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 10
+                            font.weight: Font.Bold
+                        }
+
+                        MouseArea {
+                            id: zoomResetMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.zoomResetRequested()
+                        }
+
+                        OToolTip {
+                            parent: zoomResetMouse
+                            visible: zoomResetMouse.containsMouse
+                            delay: 300
+                            text: "Сбросить масштаб чертежа к 100%"
+                        }
+                    }
+
+                    OButton {
+                        objectName: "floorZoomInBtn"
+                        compact: true
+                        implicitWidth: 24
+                        implicitHeight: 22
+                        Layout.minimumWidth: 24
+                        variant: "ghost"
+                        iconName: "zoom-in"
+                        tooltipText: "Увеличить масштаб (Ctrl + колесо)"
+                        onClicked: root.zoomInRequested()
                     }
                 }
             }

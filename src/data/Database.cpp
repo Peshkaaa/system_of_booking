@@ -12,6 +12,7 @@
 #include <QStandardPaths>
 #include <QUuid>
 #include <QVariant>
+#include <cmath>
 
 static void initOlkhaSqlResources() {
     Q_INIT_RESOURCE(sql_resources);
@@ -273,6 +274,7 @@ StatusResult Database::open(const QString& dbFilePath,
     }
 
     backfillNormalizedGuestPhones();
+    migrateLegacyFloorLayoutIfUntouched();
     ensureDefaultStaffSeeded();
 
     return StatusResult::ok();
@@ -452,6 +454,99 @@ StatusResult Database::restoreFromBackup(const QString& backupFileName) {
     return StatusResult::ok();
 }
 
+Result<QString> Database::loadSeedSqlForDate(const QDate& referenceDate) const {
+    const QDate targetDate = referenceDate.isValid() ? referenceDate : QDate::currentDate();
+    QFile seedFile(QStringLiteral(":/olkha/sql/seed_demo.sql"));
+    if (!seedFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        return Result<QString>::err(QStringLiteral("Не найден ресурс демо-данных :/olkha/sql/seed_demo.sql"));
+    }
+
+    QString sql = QString::fromUtf8(seedFile.readAll());
+    sql.replace(QStringLiteral("{{TODAY}}"),       targetDate.toString("yyyy-MM-dd"));
+    sql.replace(QStringLiteral("{{DAY_MINUS_1}}"), targetDate.addDays(-1).toString("yyyy-MM-dd"));
+    sql.replace(QStringLiteral("{{DAY_MINUS_2}}"), targetDate.addDays(-2).toString("yyyy-MM-dd"));
+    sql.replace(QStringLiteral("{{DAY_MINUS_3}}"), targetDate.addDays(-3).toString("yyyy-MM-dd"));
+    sql.replace(QStringLiteral("{{DAY_MINUS_4}}"), targetDate.addDays(-4).toString("yyyy-MM-dd"));
+    return Result<QString>::ok(std::move(sql));
+}
+
+StatusResult Database::resetDemoDataForDate(const QDate& referenceDate) {
+    if (!db_.isOpen()) {
+        return StatusResult::err(QStringLiteral("База данных не открыта."));
+    }
+
+    const auto seedSqlRes = loadSeedSqlForDate(referenceDate);
+    if (!seedSqlRes.isOk()) {
+        return StatusResult::err(seedSqlRes.error());
+    }
+
+    // Для файловой БД сначала обязательно создаём страховочную резервную копию (храним до 10 копий)
+    if (!dbFilePath_.isEmpty() && dbFilePath_ != QStringLiteral(":memory:")) {
+        const auto backupRes = createBackup(10);
+        if (!backupRes.isOk()) {
+            return StatusResult::err(
+                QString("Не удалось создать страховочный бэкап перед сбросом: %1").arg(backupRes.error()));
+        }
+    }
+
+    SqlImmediateTransaction tx(db_);
+    if (!tx.isActive()) {
+        return StatusResult::err(QStringLiteral("База данных временно занята другой операцией."));
+    }
+
+    // Очищаем пользовательские таблицы в строгом порядке внешних ключей (staff_users и audit_log сохраняем!)
+    static const QStringList clearStatements = {
+        QStringLiteral("DELETE FROM reservation_items;"),
+        QStringLiteral("DELETE FROM reservations;"),
+        QStringLiteral("DELETE FROM reviews;"),
+        QStringLiteral("DELETE FROM waitlist;"),
+        QStringLiteral("DELETE FROM dish_tags;"),
+        QStringLiteral("DELETE FROM dishes;"),
+        QStringLiteral("DELETE FROM dish_categories;"),
+        QStringLiteral("DELETE FROM tags;"),
+        QStringLiteral("DELETE FROM dining_tables;"),
+        QStringLiteral("DELETE FROM zones;"),
+        QStringLiteral("DELETE FROM guests;"),
+        QStringLiteral("DELETE FROM occasions;"),
+        QStringLiteral("DELETE FROM settings;")
+    };
+
+    for (const QString& stmt : clearStatements) {
+        QSqlQuery delQ(db_);
+        if (!delQ.exec(stmt)) {
+            return StatusResult::err(QString("Ошибка очистки таблицы: %1").arg(delQ.lastError().text()));
+        }
+    }
+
+    // Сбрасываем счётчики AUTOINCREMENT только для очищенных таблиц (если sqlite_sequence существует)
+    {
+        QSqlQuery seqCheck(db_);
+        if (seqCheck.exec(QStringLiteral("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_sequence';")) &&
+            seqCheck.next()) {
+            QSqlQuery seqDel(db_);
+            if (!seqDel.exec(QStringLiteral(
+                    "DELETE FROM sqlite_sequence WHERE name IN "
+                    "('reservations', 'reviews', 'waitlist', 'dishes', 'tags', 'guests', 'occasions');"))) {
+                return StatusResult::err(seqDel.lastError().text());
+            }
+        }
+    }
+
+    const auto execRes = executeSqlScript(seedSqlRes.value());
+    if (!execRes.isOk()) {
+        return execRes;
+    }
+
+    if (!tx.commit()) {
+        return StatusResult::err(db_.lastError().text());
+    }
+
+    backfillNormalizedGuestPhones();
+    migrateLegacyFloorLayoutIfUntouched();
+    ensureDefaultStaffSeeded();
+    return StatusResult::ok();
+}
+
 QStringList Database::listBackups() const {
     QStringList out;
     if (dbFilePath_.isEmpty() || dbFilePath_ == QStringLiteral(":memory:")) {
@@ -592,20 +687,13 @@ StatusResult Database::runSeedIfEmpty(const QDate& referenceDate) {
         return StatusResult::ok();
     }
 
-    QFile seedFile(QStringLiteral(":/olkha/sql/seed_demo.sql"));
-    if (!seedFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        return StatusResult::err(QStringLiteral("Не найден ресурс демо-данных :/olkha/sql/seed_demo.sql"));
+    const auto seedSqlRes = loadSeedSqlForDate(referenceDate);
+    if (!seedSqlRes.isOk()) {
+        return StatusResult::err(seedSqlRes.error());
     }
 
-    QString sql = QString::fromUtf8(seedFile.readAll());
-    sql.replace(QStringLiteral("{{TODAY}}"),       referenceDate.toString("yyyy-MM-dd"));
-    sql.replace(QStringLiteral("{{DAY_MINUS_1}}"), referenceDate.addDays(-1).toString("yyyy-MM-dd"));
-    sql.replace(QStringLiteral("{{DAY_MINUS_2}}"), referenceDate.addDays(-2).toString("yyyy-MM-dd"));
-    sql.replace(QStringLiteral("{{DAY_MINUS_3}}"), referenceDate.addDays(-3).toString("yyyy-MM-dd"));
-    sql.replace(QStringLiteral("{{DAY_MINUS_4}}"), referenceDate.addDays(-4).toString("yyyy-MM-dd"));
-
     SqlTransaction tx(db_);
-    auto execRes = executeSqlScript(sql);
+    auto execRes = executeSqlScript(seedSqlRes.value());
     if (!execRes.isOk()) {
         return execRes;
     }
@@ -645,6 +733,107 @@ void Database::backfillNormalizedGuestPhones() {
         }
         tx.commit();
     }
+}
+
+void Database::migrateLegacyFloorLayoutIfUntouched() {
+    // Безопасное неразрушающее обновление координат 12 базовых столов в уже существующих БД v3,
+    // если пользователь ещё не менял расстановку в Конструкторе (совпадают со старым шаблоном).
+    struct TableCoords {
+        double x = 0.0;
+        double y = 0.0;
+        bool found = false;
+    };
+    auto loadCoords = [&](int id) {
+        TableCoords c;
+        QSqlQuery q(db_);
+        q.prepare(QStringLiteral("SELECT plan_x, plan_y FROM dining_tables WHERE id = ? LIMIT 1"));
+        q.addBindValue(id);
+        if (q.exec() && q.next()) {
+            c.x = q.value(0).toDouble();
+            c.y = q.value(1).toDouble();
+            c.found = true;
+        }
+        return c;
+    };
+    auto near = [](const TableCoords& c, double ex, double ey) {
+        return c.found && std::abs(c.x - ex) < 0.005 && std::abs(c.y - ey) < 0.005;
+    };
+
+    const TableCoords m1 = loadCoords(5);
+    const TableCoords v1 = loadCoords(9);
+    const TableCoords m4 = loadCoords(11);
+    const TableCoords b2 = loadCoords(12);
+
+    const bool matchesLegacyPrePolish =
+        near(m1, 0.14, 0.52) && near(v1, 0.14, 0.84) && near(m4, 0.62, 0.84) && near(b2, 0.87, 0.84);
+    const bool matchesIntermediatePolish =
+        near(m1, 0.361, 0.506) && near(v1, 0.129, 0.809) && near(m4, 0.118, 0.506) && near(b2, 0.846, 0.703);
+
+    if (!matchesLegacyPrePolish && !matchesIntermediatePolish) {
+        return;
+    }
+
+    struct LayoutSpec {
+        int id;
+        double px;
+        double py;
+        double wr;
+        double hr;
+    };
+    static constexpr LayoutSpec kSpecs[] = {
+        {1,  0.136, 0.191, 0.132, 0.211},
+        {2,  0.354, 0.191, 0.132, 0.211},
+        {3,  0.613, 0.191, 0.171, 0.183},
+        {4,  0.846, 0.191, 0.202, 0.191},
+        {5,  0.365, 0.506, 0.171, 0.183},
+        {6,  0.616, 0.503, 0.138, 0.220},
+        {7,  0.637, 0.811, 0.186, 0.189},
+        {8,  0.854, 0.480, 0.141, 0.163},
+        {9,  0.138, 0.809, 0.180, 0.186},
+        {10, 0.394, 0.820, 0.213, 0.194},
+        {11, 0.112, 0.506, 0.166, 0.183},
+        {12, 0.854, 0.703, 0.141, 0.163}
+    };
+
+    SqlTransaction tx(db_);
+    for (const auto& s : kSpecs) {
+        QSqlQuery upd(db_);
+        upd.prepare(QStringLiteral(
+            "UPDATE dining_tables SET plan_x = ?, plan_y = ?, width_ratio = ?, height_ratio = ? WHERE id = ?"));
+        upd.addBindValue(s.px);
+        upd.addBindValue(s.py);
+        upd.addBindValue(s.wr);
+        upd.addBindValue(s.hr);
+        upd.addBindValue(s.id);
+        upd.exec();
+    }
+
+    if (matchesLegacyPrePolish) {
+        struct DescUpgrade {
+            int id;
+            const char* oldDesc;
+            const char* newDesc;
+        };
+        static constexpr DescUpgrade kDescUpgrades[] = {
+            {9,  "Приватная ложа в VIP-зале у живого дровяного камина со звукоизоляцией",
+                 "Приватная ложа VIP-1 у живого дровяного камина со звукоизоляцией"},
+            {10, "Большой банкетный стол из белорусского дуба для переговоров и торжеств",
+                 "Изолированная банкетная ложа VIP-2 из белорусского дуба (объединяется с VIP-1)"},
+            {11, "Тихий семейный уголок с мягкими креслами вдали от входной группы",
+                 "Тихий семейный уголок в уединённой нише вдали от входной группы"},
+            {12, "Камерный коктейльный столик рядом с открытой кухней и сомелье",
+                 "Камерный коктейльный столик у бара рядом с входной лаунж-зоной и сомелье"}
+        };
+        for (const auto& d : kDescUpgrades) {
+            QSqlQuery du(db_);
+            du.prepare(QStringLiteral("UPDATE dining_tables SET description = ? WHERE id = ? AND description = ?"));
+            du.addBindValue(QString::fromUtf8(d.newDesc));
+            du.addBindValue(d.id);
+            du.addBindValue(QString::fromUtf8(d.oldDesc));
+            du.exec();
+        }
+    }
+    tx.commit();
 }
 
 void Database::ensureDefaultStaffSeeded() {

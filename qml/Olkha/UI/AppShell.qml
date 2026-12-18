@@ -16,13 +16,21 @@ Rectangle {
     readonly property bool navCollapsed: isCompactWindow || (appController ? appController.sidebarCollapsed : false)
     readonly property bool isLocked: appController ? appController.isLocked : false
     readonly property int activePage: appController ? appController.currentPage : 0
-    readonly property bool isOperationalPage: activePage <= 2
+    readonly property bool isFloorExpanded: appController ? appController.floorExpandedMode : false
+    readonly property bool isSommelierTab: activePage === 2 && recommendPageView && recommendPageView.activeTab === 1
+    readonly property bool showKpiHeader: activePage === 0 && !isFloorExpanded
+    readonly property bool showContextHeader: activePage >= 1
+    readonly property bool showTimeBar: activePage === 0 || activePage === 1 || (activePage === 2 && !isSommelierTab)
     readonly property string currency: appController ? appController.currencyCode : "BYN"
     readonly property int cartPosCount: (appController && appController.preorderCartModel) ? appController.preorderCartModel.count : 0
     readonly property int cartTotalDishes: (appController && appController.preorderCartModel) ? appController.preorderCartModel.totalDishesCount : 0
     readonly property bool showFloatingCart: !isLocked && activePage !== 1 && cartPosCount > 0
 
     readonly property string contextHeaderTitle: {
+        if (activePage === 1) return "Запись гостей, предзаказ и журнал смены"
+        if (activePage === 2) return isSommelierTab
+            ? "Гастрономический сомелье — подбор сетов блюд"
+            : "Умный подбор столика и гастрономический сомелье"
         if (activePage === 3) return "Авторское меню ресторана (" + currency + ")"
         if (activePage === 4) return "База гостей, VIP-лояльность и история визитов"
         if (activePage === 5) return "Отзывы гостей, загрузка зала и аналитика выручки"
@@ -31,6 +39,8 @@ Rectangle {
     }
 
     readonly property string contextHeaderIcon: {
+        if (activePage === 1) return "calendar"
+        if (activePage === 2) return isSommelierTab ? "utensils" : "sparkles"
         if (activePage === 3) return "utensils"
         if (activePage === 4) return "users"
         if (activePage === 5) return "chart"
@@ -78,16 +88,44 @@ Rectangle {
                 root.appController.isDarkTheme = !root.appController.isDarkTheme
             } else if (act === "lock") {
                 root.appController.lockTerminal()
+            } else if (act === "qr_checkin") {
+                root.appController.currentPage = 0
+                root.appController.floorViewMode = 0
+                root.appController.capacityFilter = 0
+                root.appController.floorSearchQuery = ""
+                if (item.visitDate && item.visitDate.length > 0 && root.appController.selectedDate !== item.visitDate) {
+                    root.appController.selectedDate = item.visitDate
+                }
+                if (item.extraId !== undefined && item.extraId >= 0) {
+                    root.appController.selectedMinutes = item.extraId
+                }
+                if (item.tableId > 0) {
+                    root.appController.selectedTableId = item.tableId
+                }
+                if (item.targetId > 0) {
+                    root.appController.checkInReservation(item.targetId)
+                }
             }
         } else if (k === "table") {
             root.appController.currentPage = 0
             root.appController.floorViewMode = 0
+            root.appController.capacityFilter = 0
+            root.appController.floorSearchQuery = ""
             root.appController.selectedTableId = item.targetId
         } else if (k === "reservation") {
             root.appController.currentPage = 0
             root.appController.floorViewMode = 0
-            if (item.extraId > 0) root.appController.selectedMinutes = item.extraId
-            if (item.targetId > 0) root.appController.selectedTableId = item.targetId
+            root.appController.capacityFilter = 0
+            root.appController.floorSearchQuery = ""
+            if (item.visitDate && item.visitDate.length > 0 && root.appController.selectedDate !== item.visitDate) {
+                root.appController.selectedDate = item.visitDate
+            }
+            if (item.extraId !== undefined && item.extraId >= 0) {
+                root.appController.selectedMinutes = item.extraId
+            }
+            if (item.targetId > 0) {
+                root.appController.selectedTableId = item.targetId
+            }
         } else if (k === "guest") {
             root.appController.currentPage = 4
             guestsPageView.loadGuestProfile(item.targetId)
@@ -111,6 +149,11 @@ Rectangle {
                 headerCalendarPopup.close()
                 shellPreviewReceipt.close()
             }
+        }
+        function onFiltersReset() {
+            commandPalettePopup.close()
+            headerCalendarPopup.close()
+            shellPreviewReceipt.close()
         }
     }
 
@@ -226,8 +269,9 @@ Rectangle {
 
                     TextField {
                         id: cmdSearchInput
+                        objectName: "cmdSearchInput"
                         Layout.fillWidth: true
-                        placeholderText: "Поиск гостя, телефона, брони BK-..., стола [V1], блюда или команды..."
+                        placeholderText: "Поиск гостя, брони BK-..., QR-пропуска OLKHA|..., стола [V1] или блюда..."
                         placeholderTextColor: Theme.textMuted
                         color: Theme.textPrimary
                         font.family: Theme.fontFamily
@@ -249,12 +293,16 @@ Rectangle {
                             }
                         }
                         Keys.onReturnPressed: {
-                            if (commandPalettePopup.resultsModel.length > 0 && commandPalettePopup.currentIdx >= 0) {
+                            if (commandPalettePopup.resultsModel.length > 0 &&
+                                commandPalettePopup.currentIdx >= 0 &&
+                                commandPalettePopup.currentIdx < commandPalettePopup.resultsModel.length) {
                                 root.executeSearchItem(commandPalettePopup.resultsModel[commandPalettePopup.currentIdx])
                             }
                         }
                         Keys.onEnterPressed: {
-                            if (commandPalettePopup.resultsModel.length > 0 && commandPalettePopup.currentIdx >= 0) {
+                            if (commandPalettePopup.resultsModel.length > 0 &&
+                                commandPalettePopup.currentIdx >= 0 &&
+                                commandPalettePopup.currentIdx < commandPalettePopup.resultsModel.length) {
                                 root.executeSearchItem(commandPalettePopup.resultsModel[commandPalettePopup.currentIdx])
                             }
                         }
@@ -349,10 +397,11 @@ Rectangle {
                         }
 
                         Rectangle {
+                            readonly property bool isPositiveBadge: modelData.kind === "dish" || modelData.actionKey === "qr_checkin"
                             radius: 8
-                            color: modelData.kind === "dish" ? Theme.statusFreeBg : Theme.surfaceRaised
+                            color: isPositiveBadge ? Theme.statusFreeBg : Theme.surfaceRaised
                             border.width: 1
-                            border.color: modelData.kind === "dish" ? Qt.alpha(Theme.statusFree, 0.45) : Theme.borderSubtle
+                            border.color: isPositiveBadge ? Qt.alpha(Theme.statusFree, 0.55) : Theme.borderSubtle
                             implicitWidth: cmdBadgeLbl.implicitWidth + 12
                             implicitHeight: 20
 
@@ -360,7 +409,7 @@ Rectangle {
                                 id: cmdBadgeLbl
                                 anchors.centerIn: parent
                                 text: modelData.badge || ""
-                                color: modelData.kind === "dish" ? Theme.statusFree : Theme.textSecondary
+                                color: parent.isPositiveBadge ? Theme.statusFree : Theme.textSecondary
                                 font.family: Theme.fontFamily
                                 font.pixelSize: 9
                                 font.weight: Font.Bold
@@ -525,7 +574,7 @@ Rectangle {
                                 }
                             }
 
-                            ToolTip {
+                            OToolTip {
                                 visible: root.navCollapsed && logoMouse.containsMouse
                                 delay: 300
                                 text: root.appController ? root.appController.restaurantName : "Ольха"
@@ -638,7 +687,7 @@ Rectangle {
                             onClicked: root.openCommandPalette()
                         }
 
-                        ToolTip {
+                        OToolTip {
                             visible: root.navCollapsed && sidebarCmdMouse.containsMouse
                             delay: 250
                             text: "Глобальный поиск и команды (Ctrl+K)"
@@ -776,7 +825,7 @@ Rectangle {
                                 }
                             }
 
-                            ToolTip {
+                            OToolTip {
                                 visible: root.navCollapsed && navMouse.containsMouse
                                 delay: 250
                                 text: modelData.title + " (" + modelData.hint + ")"
@@ -912,9 +961,11 @@ Rectangle {
                 Layout.margins: root.isShortWindow ? 10 : Theme.s4
                 spacing: root.isShortWindow ? 8 : Theme.s3
 
-                // 2.1. Операционная KPI-шапка (отображается только на операционных экранах 0..2)
+                // 2.1. Операционная KPI-шапка (только на главном экране 2D-Карта зала и не в развёрнутом режиме)
                 GridLayout {
-                    visible: root.isOperationalPage
+                    id: kpiHeaderGrid
+                    objectName: "kpiHeaderGrid"
+                    visible: root.showKpiHeader
                     Layout.fillWidth: true
                     columns: root.isCompactWindow ? 2 : 4
                     rowSpacing: root.isShortWindow ? 6 : Theme.s2
@@ -961,9 +1012,130 @@ Rectangle {
                     }
                 }
 
-                // 2.2. Операционная панель «Машина времени» (только на экранах 0..2)
+                // 2.2. Компактная одна строка заголовка для экранов 1..6 (Запись, Рекомендации, Меню, Гости, Аналитика, Настройки)
                 Rectangle {
-                    visible: root.isOperationalPage
+                    id: contextHeaderBar
+                    objectName: "contextHeaderBar"
+                    visible: root.showContextHeader
+                    Layout.fillWidth: true
+                    implicitHeight: 44
+                    radius: Theme.rLg
+                    color: Theme.surface
+                    border.width: 1
+                    border.color: Theme.borderSubtle
+                    clip: true
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: Theme.s3
+                        anchors.rightMargin: Theme.s3
+                        spacing: Theme.s2
+
+                        OIcon {
+                            name: root.contextHeaderIcon
+                            size: 16
+                            iconColor: Theme.accent
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: root.contextHeaderTitle
+                            color: Theme.textPrimary
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.fontSm
+                            font.weight: Font.Bold
+                            elide: Text.ElideRight
+                        }
+
+                        // На экране Аналитики (5) оставляем быстрый переключатель даты отчёта
+                        RowLayout {
+                            visible: root.activePage === 5
+                            spacing: 4
+
+                            OButton {
+                                compact: true
+                                variant: "secondary"
+                                iconName: "chevron-left"
+                                onClicked: if (root.appController) root.appController.stepDays(-1)
+                            }
+
+                            OButton {
+                                compact: true
+                                variant: "secondary"
+                                iconName: "calendar"
+                                text: root.appController ? root.appController.selectedDate : ""
+                                onClicked: {
+                                    if (root.appController) {
+                                        headerCalendarPopup.openForDate(root.appController.selectedDate)
+                                    }
+                                }
+                            }
+
+                            OButton {
+                                compact: true
+                                variant: "secondary"
+                                iconName: "chevron-right"
+                                onClicked: if (root.appController) root.appController.stepDays(1)
+                            }
+                        }
+
+                        OButton {
+                            objectName: "ctxHeaderSearchBtn"
+                            compact: true
+                            variant: "secondary"
+                            iconName: "search"
+                            text: root.isCompactWindow ? "" : "Ctrl+K"
+                            tooltipText: "Глобальный поиск и быстрые команды (Ctrl+K)"
+                            onClicked: root.openCommandPalette()
+                        }
+
+                        Rectangle {
+                            visible: !root.isCompactWindow
+                            radius: 10
+                            color: Theme.statusFreeBg
+                            border.width: 1
+                            border.color: Qt.alpha(Theme.statusFree, 0.4)
+                            implicitWidth: freeQuickLbl.implicitWidth + 14
+                            implicitHeight: 24
+
+                            Text {
+                                id: freeQuickLbl
+                                anchors.centerIn: parent
+                                text: "Свободно: " + (root.appController ? root.appController.kpiFreeTablesValue : "")
+                                color: Theme.statusFree
+                                font.family: Theme.fontFamily
+                                font.pixelSize: 11
+                                font.weight: Font.Bold
+                            }
+                        }
+
+                        Rectangle {
+                            visible: !root.isCompactWindow
+                            radius: 10
+                            color: Theme.accentSubtle
+                            border.width: 1
+                            border.color: Qt.alpha(Theme.accent, 0.4)
+                            implicitWidth: revQuickLbl.implicitWidth + 14
+                            implicitHeight: 24
+
+                            Text {
+                                id: revQuickLbl
+                                anchors.centerIn: parent
+                                text: "Выручка: " + (root.appController ? root.appController.kpiRevenueValue : "")
+                                color: Theme.accent
+                                font.family: Theme.fontFamily
+                                font.pixelSize: 11
+                                font.weight: Font.Bold
+                            }
+                        }
+                    }
+                }
+
+                // 2.3. Операционная панель «Машина времени» (Зал, Запись и Подбор столика; скрыта на Сомелье и экранах 3..6)
+                Rectangle {
+                    id: timeMachineBar
+                    objectName: "timeMachineBar"
+                    visible: root.showTimeBar
                     Layout.fillWidth: true
                     implicitHeight: root.isShortWindow ? 44 : 50
                     radius: Theme.rLg
@@ -1155,122 +1327,6 @@ Rectangle {
                     }
                 }
 
-                // 2.3. Компактная контекстная шапка для справочных и управленческих разделов (экраны 3..6)
-                Rectangle {
-                    visible: !root.isOperationalPage
-                    Layout.fillWidth: true
-                    implicitHeight: 44
-                    radius: Theme.rLg
-                    color: Theme.surface
-                    border.width: 1
-                    border.color: Theme.borderSubtle
-                    clip: true
-
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: Theme.s3
-                        anchors.rightMargin: Theme.s3
-                        spacing: Theme.s2
-
-                        OIcon {
-                            name: root.contextHeaderIcon
-                            size: 16
-                            iconColor: Theme.accent
-                        }
-
-                        Text {
-                            Layout.fillWidth: true
-                            text: root.contextHeaderTitle
-                            color: Theme.textPrimary
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontSm
-                            font.weight: Font.Bold
-                            elide: Text.ElideRight
-                        }
-
-                        // На экране Аналитики (5) оставляем быстрый переключатель даты отчёта
-                        RowLayout {
-                            visible: root.activePage === 5
-                            spacing: 4
-
-                            OButton {
-                                compact: true
-                                variant: "secondary"
-                                iconName: "chevron-left"
-                                onClicked: if (root.appController) root.appController.stepDays(-1)
-                            }
-
-                            OButton {
-                                compact: true
-                                variant: "secondary"
-                                iconName: "calendar"
-                                text: root.appController ? root.appController.selectedDate : ""
-                                onClicked: {
-                                    if (root.appController) {
-                                        headerCalendarPopup.openForDate(root.appController.selectedDate)
-                                    }
-                                }
-                            }
-
-                            OButton {
-                                compact: true
-                                variant: "secondary"
-                                iconName: "chevron-right"
-                                onClicked: if (root.appController) root.appController.stepDays(1)
-                            }
-                        }
-
-                        OButton {
-                            compact: true
-                            variant: "secondary"
-                            iconName: "search"
-                            text: root.isCompactWindow ? "" : "Ctrl+K"
-                            tooltipText: "Глобальный поиск и быстрые команды (Ctrl+K)"
-                            onClicked: root.openCommandPalette()
-                        }
-
-                        Rectangle {
-                            visible: !root.isCompactWindow
-                            radius: 10
-                            color: Theme.statusFreeBg
-                            border.width: 1
-                            border.color: Qt.alpha(Theme.statusFree, 0.4)
-                            implicitWidth: freeQuickLbl.implicitWidth + 14
-                            implicitHeight: 24
-
-                            Text {
-                                id: freeQuickLbl
-                                anchors.centerIn: parent
-                                text: "Свободно: " + (root.appController ? root.appController.kpiFreeTablesValue : "")
-                                color: Theme.statusFree
-                                font.family: Theme.fontFamily
-                                font.pixelSize: 11
-                                font.weight: Font.Bold
-                            }
-                        }
-
-                        Rectangle {
-                            visible: !root.isCompactWindow
-                            radius: 10
-                            color: Theme.accentSubtle
-                            border.width: 1
-                            border.color: Qt.alpha(Theme.accent, 0.4)
-                            implicitWidth: revQuickLbl.implicitWidth + 14
-                            implicitHeight: 24
-
-                            Text {
-                                id: revQuickLbl
-                                anchors.centerIn: parent
-                                text: "Выручка: " + (root.appController ? root.appController.kpiRevenueValue : "")
-                                color: Theme.accent
-                                font.family: Theme.fontFamily
-                                font.pixelSize: 11
-                                font.weight: Font.Bold
-                            }
-                        }
-                    }
-                }
-
                 // 2.4. Стек из 7 экранов приложения с плавным появлением при переключении
                 StackLayout {
                     id: pagesStack
@@ -1298,10 +1354,12 @@ Rectangle {
 
                     BookingPage {
                         id: bookingPageView
+                        objectName: "bookingPageView"
                         appController: root.appController
                     }
 
                     RecommendPage {
+                        id: recommendPageView
                         objectName: "recommendPageView"
                         appController: root.appController
                     }
@@ -1313,6 +1371,7 @@ Rectangle {
 
                     GuestsPage {
                         id: guestsPageView
+                        objectName: "guestsPageView"
                         appController: root.appController
                         onBookForGuestRequested: function(gName, gPhone) {
                             bookingPageView.prefillGuest(gName, gPhone)
@@ -1327,6 +1386,7 @@ Rectangle {
                     }
 
                     SettingsPage {
+                        objectName: "settingsPageView"
                         appController: root.appController
                     }
                 }

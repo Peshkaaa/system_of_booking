@@ -68,9 +68,20 @@ public:
         return {};
     }
     [[nodiscard]] virtual ReservationInfo getReservationById(int id) const = 0;
+    [[nodiscard]] virtual ReservationInfo getReservationByBookingCode(const QString& bookingCode) const {
+        const QString target = bookingCode.trimmed();
+        if (target.isEmpty()) return ReservationInfo{};
+        for (const auto& r : getAllReservations()) {
+            if (r.bookingCode.compare(target, Qt::CaseInsensitive) == 0) {
+                return r;
+            }
+        }
+        return ReservationInfo{};
+    }
     [[nodiscard]] virtual Result<int> insertReservation(const ReservationInfo& res, QString& outBookingCode) = 0;
     [[nodiscard]] virtual StatusResult updateStatus(int reservationId, ReservationStatus newStatus) = 0;
     [[nodiscard]] virtual StatusResult updateComment(int reservationId, const QString& newComment) = 0;
+    [[nodiscard]] virtual StatusResult updatePreorder(int reservationId, const std::vector<PreorderItem>& items) = 0;
     [[nodiscard]] virtual StatusResult updateSchedule(int reservationId,
                                                       int newTableId,
                                                       const QDate& newDate,
@@ -130,6 +141,11 @@ public:
     virtual ~IStaffRepository() = default;
     [[nodiscard]] virtual std::vector<StaffUser> getAllStaff(bool includeInactive = false) const = 0;
     [[nodiscard]] virtual StaffUser authenticateByPin(const QString& plainPin) const = 0;
+    [[nodiscard]] virtual StaffUser authenticateStaffByPin(int staffId, const QString& plainPin) const {
+        if (staffId <= 0) return StaffUser{};
+        const StaffUser u = authenticateByPin(plainPin);
+        return (u.id == staffId) ? u : StaffUser{};
+    }
     [[nodiscard]] virtual bool hasDefaultDemoPins() const { return false; }
     [[nodiscard]] virtual Result<int> addStaff(const QString& name, StaffRole role, const QString& plainPin) = 0;
     [[nodiscard]] virtual StatusResult updateStaffPin(int staffId, const QString& newPlainPin) = 0;

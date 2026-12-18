@@ -328,23 +328,11 @@ Popup {
                                     onClicked: root.currentImagePath = presetCell.pToken
                                 }
 
-                                ToolTip {
+                                OToolTip {
                                     parent: presetCell
                                     visible: presetMouse.containsMouse && presetCell.pLabel.length > 0
                                     delay: 300
-                                    padding: 6
-                                    contentItem: Text {
-                                        text: presetCell.pLabel
-                                        color: Theme.textPrimary
-                                        font.family: Theme.fontFamily
-                                        font.pixelSize: Theme.fontXs
-                                    }
-                                    background: Rectangle {
-                                        color: Theme.surfaceRaised
-                                        border.width: 1
-                                        border.color: Theme.borderStrong
-                                        radius: Theme.rSm
-                                    }
+                                    text: presetCell.pLabel
                                 }
                             }
                         }

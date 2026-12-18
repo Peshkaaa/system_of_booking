@@ -14,9 +14,47 @@ Item {
     signal openTableReviewsRequested(int tableId)
 
     readonly property bool liveFeedOpen: appController ? appController.floorLiveFeedOpen : false
+    readonly property bool expandedMode: appController ? appController.floorExpandedMode : false
+    readonly property bool useDrawerForTableCard: root.isCompact || root.expandedMode
     readonly property int resCount: appController ? appController.dayActiveReservationsCount : 0
     readonly property int waitCount: (appController && appController.waitlistModel) ? appController.waitlistModel.count : 0
+
+    onExpandedModeChanged: {
+        if (!expandedMode) {
+            root.drawerOpen = false
+        }
+    }
+
+    onVisibleChanged: {
+        if (!visible) {
+            root.drawerOpen = false
+            root.bookingDrawerOpen = false
+        }
+    }
     property var drawerDishOptions: []
+    property var drawerMatchedGuest: ({ found: false })
+
+    function openPreorderEditor(resId) {
+        floorPreorderDialog.openForReservation(resId)
+    }
+
+    function closePreorderEditor() {
+        floorPreorderDialog.close()
+    }
+
+    function updateDrawerPhoneLookup() {
+        if (!root.appController) return
+        var raw = drawerGuestPhone.text.trim()
+        if (raw.length < 7) {
+            drawerMatchedGuest = ({ found: false })
+            return
+        }
+        var prof = root.appController.lookupGuestProfileByPhone(raw)
+        drawerMatchedGuest = prof || ({ found: false })
+        if (prof && prof.found && drawerGuestName.text.trim().length === 0) {
+            drawerGuestName.text = prof.name
+        }
+    }
 
     readonly property var filteredDrawerDishes: {
         var q = drawerDishSearch.text.trim().toLowerCase()
@@ -43,29 +81,40 @@ Item {
         var maxCap = Math.max(1, root.appController.selectedTableCapacity)
         var targetParty = (prefillParty !== undefined && prefillParty > 0) ? prefillParty : Math.min(2, maxCap)
         drawerPartySpin.value = Math.min(maxCap, Math.max(1, targetParty))
-        if (prefillName !== undefined && String(prefillName).trim().length > 0) {
-            drawerGuestName.text = String(prefillName).trim()
-        }
-        if (prefillPhone !== undefined && String(prefillPhone).trim().length > 0) {
-            drawerGuestPhone.text = String(prefillPhone).trim()
-        }
+        drawerGuestName.text = (prefillName !== undefined) ? String(prefillName).trim() : ""
+        drawerGuestPhone.text = (prefillPhone !== undefined) ? String(prefillPhone).trim() : ""
+        drawerCommentField.text = ""
+        updateDrawerPhoneLookup()
         drawerDishSearch.text = ""
         drawerDishOptions = root.appController.allDishOptions()
         bookingDrawerOpen = true
+    }
+
+    function closeAndResetOverlays() {
+        root.bookingDrawerOpen = false
+        root.drawerOpen = false
+        drawerGuestName.text = ""
+        drawerGuestPhone.text = ""
+        drawerCommentField.text = ""
+        drawerDishSearch.text = ""
+        root.drawerMatchedGuest = ({ found: false })
+        floorRescheduleDialog.close()
+        floorPreorderDialog.close()
+        floorCommentDialog.close()
+        floorReceiptDialog.close()
+        tableEditorDialog.close()
+        deleteTableConfirm.close()
     }
 
     Connections {
         target: root.appController
         function onAuthChanged() {
             if (root.appController && root.appController.isLocked) {
-                root.bookingDrawerOpen = false
-                root.drawerOpen = false
-                floorRescheduleDialog.close()
-                floorCommentDialog.close()
-                floorReceiptDialog.close()
-                tableEditorDialog.close()
-                deleteTableConfirm.close()
+                root.closeAndResetOverlays()
             }
+        }
+        function onFiltersReset() {
+            root.closeAndResetOverlays()
         }
     }
 
@@ -78,6 +127,12 @@ Item {
 
     RescheduleDialog {
         id: floorRescheduleDialog
+        appController: root.appController
+    }
+
+    PreorderEditorDialog {
+        id: floorPreorderDialog
+        objectName: "floorPreorderDialog"
         appController: root.appController
     }
 
@@ -113,6 +168,20 @@ Item {
 
     ConfirmDialog {
         id: deleteTableConfirm
+    }
+
+    Shortcut {
+        sequence: "Escape"
+        enabled: root.visible
+            && !(root.appController && root.appController.isLocked)
+            && (root.bookingDrawerOpen || (root.useDrawerForTableCard && root.drawerOpen))
+        onActivated: {
+            if (root.bookingDrawerOpen) {
+                root.bookingDrawerOpen = false
+            } else {
+                root.drawerOpen = false
+            }
+        }
     }
 
     RowLayout {
@@ -407,6 +476,7 @@ Item {
             editMode: root.appController ? root.appController.floorEditMode : false
             heatmapMode: root.appController ? root.appController.floorHeatmapMode : false
             liveFeedOpen: root.liveFeedOpen
+            expandedMode: root.expandedMode
             liveFeedBadgeCount: root.waitCount
             isManager: root.appController ? root.appController.isManager : false
             openMinutes: root.appController ? root.appController.openMinutes : 600
@@ -415,7 +485,8 @@ Item {
             durationMinutes: root.appController ? root.appController.durationMinutes : 120
             isToday: root.appController ? root.appController.isSelectedDateToday : false
             currentClockMinutes: root.appController ? root.appController.currentClockMinutes : 0
-            showDrawerButton: root.isCompact
+            isCompactLayout: root.isCompact
+            showDrawerButton: root.useDrawerForTableCard
 
             onSearchQueryEdited: function(q) {
                 if (root.appController) root.appController.floorSearchQuery = q
@@ -433,7 +504,12 @@ Item {
             }
 
             onTableClicked: function(tId) {
-                if (root.appController) root.appController.selectedTableId = tId
+                if (root.appController) {
+                    root.appController.selectedTableId = tId
+                    if (root.expandedMode && !root.appController.floorEditMode) {
+                        root.drawerOpen = true
+                    }
+                }
             }
 
             onSlotClicked: function(mins) {
@@ -443,7 +519,7 @@ Item {
             onTableSlotClicked: function(tId, mins) {
                 if (root.appController) {
                     root.appController.bookTableAtSlot(tId, mins)
-                    if (root.isCompact) root.drawerOpen = true
+                    if (root.useDrawerForTableCard) root.drawerOpen = true
                 }
             }
 
@@ -467,6 +543,10 @@ Item {
                 if (root.appController) root.appController.floorLiveFeedOpen = !root.appController.floorLiveFeedOpen
             }
 
+            onExpandedModeToggled: function(enabled) {
+                if (root.appController) root.appController.floorExpandedMode = enabled
+            }
+
             onTableMoved: function(tId, px, py) {
                 if (root.appController) root.appController.moveTable(tId, px, py)
             }
@@ -477,10 +557,11 @@ Item {
         }
 
         // ====================================================================
-        // 3. ПРАВАЯ КАРТОЧКА ВЫБРАННОГО СТОЛА
+        // 3. ПРАВАЯ КАРТОЧКА ВЫБРАННОГО СТОЛА (скрывается в узком или развёрнутом режиме)
         // ====================================================================
         TableCard {
-            visible: !root.isCompact
+            id: desktopTableCard
+            visible: !root.useDrawerForTableCard
             Layout.preferredWidth: root.liveFeedOpen ? 312 : 344
             Layout.minimumWidth: 292
             Layout.fillHeight: true
@@ -509,6 +590,9 @@ Item {
             }
             onRescheduleRequested: function(resId) {
                 floorRescheduleDialog.openForReservation(resId)
+            }
+            onPreorderEditRequested: function(resId) {
+                floorPreorderDialog.openForReservation(resId)
             }
             onCommentRequested: function(resId, code, gName, curText) {
                 floorCommentDialog.targetResId = resId
@@ -648,14 +732,8 @@ Item {
                         Layout.fillWidth: true
                         label: "Телефон (+375)"
                         placeholderText: "+375 (29) 123-45-67"
-                        onEditingFinished: {
-                            if (root.appController && text.trim().length >= 7) {
-                                var prof = root.appController.lookupGuestProfileByPhone(text)
-                                if (prof.found && drawerGuestName.text.trim().length === 0) {
-                                    drawerGuestName.text = prof.name
-                                }
-                            }
-                        }
+                        onTextEdited: root.updateDrawerPhoneLookup()
+                        onEditingFinished: root.updateDrawerPhoneLookup()
                     }
 
                     OSpinBox {
@@ -682,7 +760,51 @@ Item {
                     placeholderText: "Пожелание гостя, аллергия, детский стульчик, свеча..."
                 }
 
-                Rectangle { Layout.fillWidth: true; height: 1; color: Theme.borderSubtle }
+                // Компактная CRM-подсказка в Drawer-форме
+                Rectangle {
+                    visible: !!(root.drawerMatchedGuest && root.drawerMatchedGuest.found)
+                    Layout.fillWidth: true
+                    implicitHeight: drawerCrmRow.implicitHeight + 8
+                    radius: Theme.rSm
+                    color: (root.drawerMatchedGuest && (root.drawerMatchedGuest.isBlacklisted || root.drawerMatchedGuest.hasAllergy))
+                        ? Theme.statusSeatedBg
+                        : ((root.drawerMatchedGuest && root.drawerMatchedGuest.isVip) ? Theme.vipGoldBg : Theme.statusFreeBg)
+                    border.width: 1
+                    border.color: (root.drawerMatchedGuest && (root.drawerMatchedGuest.isBlacklisted || root.drawerMatchedGuest.hasAllergy))
+                        ? Theme.statusSeated
+                        : ((root.drawerMatchedGuest && root.drawerMatchedGuest.isVip) ? Theme.vipGold : Theme.statusFree)
+
+                    RowLayout {
+                        id: drawerCrmRow
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.margins: 4
+                        spacing: 6
+
+                        Text {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            text: {
+                                if (!root.drawerMatchedGuest || !root.drawerMatchedGuest.found) return ""
+                                var parts = []
+                                if (root.drawerMatchedGuest.isBlacklisted) parts.push("⛔ Чёрный список")
+                                if (root.drawerMatchedGuest.isVip) parts.push("★ VIP")
+                                if (root.drawerMatchedGuest.hasAllergy) parts.push("⚠ Аллергия")
+                                parts.push("Визитов: " + (root.drawerMatchedGuest.visitsCount || 0))
+                                if (root.drawerMatchedGuest.notes) parts.push(root.drawerMatchedGuest.notes)
+                                return parts.join(" • ")
+                            }
+                            color: Theme.textPrimary
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 10
+                            font.weight: Font.DemiBold
+                            elide: Text.ElideRight
+                        }
+                    }
+                }
+
+                Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.borderSubtle }
 
                 // Быстрое добавление блюд в предзаказ прямо внутри Drawer-панели
                 RowLayout {
@@ -713,6 +835,7 @@ Item {
 
                 OTextField {
                     id: drawerDishSearch
+                    objectName: "drawerDishSearch"
                     Layout.fillWidth: true
                     placeholderText: "Быстрый фильтр блюд меню для добавления в чек..."
                 }
@@ -866,6 +989,9 @@ Item {
                             drawerGuestName.text = ""
                             drawerGuestPhone.text = ""
                             drawerCommentField.text = ""
+                            root.drawerMatchedGuest = ({ found: false })
+                            desktopTableCard.resetQuickForm()
+                            compactTableCard.resetQuickForm()
                             root.bookingDrawerOpen = false
                         }
                     }
@@ -874,66 +1000,92 @@ Item {
         }
     }
 
-    // Выезжающая карточка стола на узких окнах (< 960px)
+    // Выдвижная шторка карточки стола (на узких окнах < 960px ИЛИ в развёрнутом режиме зала)
     Rectangle {
-        visible: root.isCompact && root.drawerOpen
+        id: tableDrawerOverlay
+        objectName: "tableCardDrawerOverlay"
+        visible: root.useDrawerForTableCard && root.drawerOpen
         anchors.fill: parent
         z: 35
-        color: "#880E0D0C"
+        color: Theme.isDark ? "#880E0D0C" : "#55282018"
 
         MouseArea {
             anchors.fill: parent
             onClicked: root.drawerOpen = false
         }
 
-        TableCard {
-            width: Math.min(356, parent.width - 32)
+        MultiEffect {
+            source: compactTableCardWrap
+            anchors.fill: compactTableCardWrap
+            shadowEnabled: true
+            shadowColor: Theme.isDark ? "#CC000000" : "#44281E14"
+            shadowBlur: 0.75
+            shadowHorizontalOffset: -10
+        }
+
+        Item {
+            id: compactTableCardWrap
+            width: Math.min(368, parent.width - 32)
             anchors.top: parent.top
             anchors.bottom: parent.bottom
             anchors.right: parent.right
             anchors.margins: Theme.s2
-            elevated: true
 
-            appController: root.appController
-            tableId: root.appController ? root.appController.selectedTableId : 1
-            tableCode: root.appController ? root.appController.selectedTableCode : "W1"
-            tableZone: root.appController ? root.appController.selectedTableZone : ""
-            tableCapacity: root.appController ? root.appController.selectedTableCapacity : 2
-            depositText: root.appController ? root.appController.selectedTableDepositText : ""
-            tableRating: root.appController ? root.appController.selectedTableRating : 0.0
-            features: root.appController ? root.appController.selectedTableFeatures : []
-            description: root.appController ? root.appController.selectedTableDescription : ""
-            occupancy: root.appController ? root.appController.selectedTableOccupancy : 0
-            statusText: root.appController ? root.appController.selectedTableStatusText : ""
-            freeWindowText: root.appController ? root.appController.selectedTableFreeWindowText : ""
-            guestBadge: root.appController ? root.appController.selectedTableGuestBadge : ""
-            reviewsList: root.appController ? root.appController.selectedTableReviews : []
-            activeReservation: root.appController ? root.appController.selectedTableActiveReservation : ({})
+            MouseArea { anchors.fill: parent }
 
-            onBookOnlineClicked: function(pName, pPhone, pParty) {
-                root.drawerOpen = false
-                root.openBookingDrawerPrefilled("online", pName, pPhone, pParty)
-            }
-            onSeatWalkInClicked: {
-                root.drawerOpen = false
-                root.openBookingDrawer("walk_in")
-            }
-            onReviewsRequested: function(tblId) {
-                root.drawerOpen = false
-                root.openTableReviewsRequested(tblId)
-            }
-            onRescheduleRequested: function(resId) {
-                root.drawerOpen = false
-                floorRescheduleDialog.openForReservation(resId)
-            }
-            onCommentRequested: function(resId, code, gName, curText) {
-                root.drawerOpen = false
-                floorCommentDialog.targetResId = resId
-                floorCommentDialog.openWithText("Комментарий к брони " + code, "Гость: " + gName, curText)
-            }
-            onReceiptRequested: function(resId, code) {
-                root.drawerOpen = false
-                floorReceiptDialog.openForReservation(resId, code)
+            TableCard {
+                id: compactTableCard
+                objectName: "drawerTableCard"
+                anchors.fill: parent
+                elevated: true
+                showCloseButton: true
+                onCloseRequested: root.drawerOpen = false
+
+                appController: root.appController
+                tableId: root.appController ? root.appController.selectedTableId : 1
+                tableCode: root.appController ? root.appController.selectedTableCode : "W1"
+                tableZone: root.appController ? root.appController.selectedTableZone : ""
+                tableCapacity: root.appController ? root.appController.selectedTableCapacity : 2
+                depositText: root.appController ? root.appController.selectedTableDepositText : ""
+                tableRating: root.appController ? root.appController.selectedTableRating : 0.0
+                features: root.appController ? root.appController.selectedTableFeatures : []
+                description: root.appController ? root.appController.selectedTableDescription : ""
+                occupancy: root.appController ? root.appController.selectedTableOccupancy : 0
+                statusText: root.appController ? root.appController.selectedTableStatusText : ""
+                freeWindowText: root.appController ? root.appController.selectedTableFreeWindowText : ""
+                guestBadge: root.appController ? root.appController.selectedTableGuestBadge : ""
+                reviewsList: root.appController ? root.appController.selectedTableReviews : []
+                activeReservation: root.appController ? root.appController.selectedTableActiveReservation : ({})
+
+                onBookOnlineClicked: function(pName, pPhone, pParty) {
+                    root.drawerOpen = false
+                    root.openBookingDrawerPrefilled("online", pName, pPhone, pParty)
+                }
+                onSeatWalkInClicked: {
+                    root.drawerOpen = false
+                    root.openBookingDrawer("walk_in")
+                }
+                onReviewsRequested: function(tblId) {
+                    root.drawerOpen = false
+                    root.openTableReviewsRequested(tblId)
+                }
+                onRescheduleRequested: function(resId) {
+                    root.drawerOpen = false
+                    floorRescheduleDialog.openForReservation(resId)
+                }
+                onPreorderEditRequested: function(resId) {
+                    root.drawerOpen = false
+                    floorPreorderDialog.openForReservation(resId)
+                }
+                onCommentRequested: function(resId, code, gName, curText) {
+                    root.drawerOpen = false
+                    floorCommentDialog.targetResId = resId
+                    floorCommentDialog.openWithText("Комментарий к брони " + code, "Гость: " + gName, curText)
+                }
+                onReceiptRequested: function(resId, code) {
+                    root.drawerOpen = false
+                    floorReceiptDialog.openForReservation(resId, code)
+                }
             }
         }
     }

@@ -94,6 +94,50 @@ struct PhoneUtils {
     }
 };
 
+struct ParsedQrPass {
+    bool isQrPass = false;
+    QString bookingCode;    // "BK-1002"
+    QDate visitDate;        // валидная дата, если присутствует в QR
+    QString startTimeText;  // "18:00"
+    QString tableCode;      // "V1"
+    QString amountText;     // "307.80 BYN"
+};
+
+struct QrPassUtils {
+    // Распознаёт строку ISO QR-пропуска вида:
+    // OLKHA|BK-1002|2026-10-29|18:00|V1|307.80 BYN (или сокращённую OLKHA|BK-1002|...)
+    [[nodiscard]] static ParsedQrPass parseQrPass(const QString& raw) {
+        ParsedQrPass out;
+        const QString trimmed = raw.trimmed();
+        if (!trimmed.startsWith(QLatin1String("OLKHA|"), Qt::CaseInsensitive)) {
+            return out;
+        }
+        const QStringList parts = trimmed.split(QLatin1Char('|'));
+        if (parts.size() < 2) {
+            return out;
+        }
+        const QString code = parts[1].trimmed().toUpper();
+        if (code.isEmpty()) {
+            return out;
+        }
+        out.isQrPass = true;
+        out.bookingCode = code;
+        if (parts.size() >= 3) {
+            out.visitDate = QDate::fromString(parts[2].trimmed(), QStringLiteral("yyyy-MM-dd"));
+        }
+        if (parts.size() >= 4) {
+            out.startTimeText = parts[3].trimmed();
+        }
+        if (parts.size() >= 5) {
+            out.tableCode = parts[4].trimmed().toUpper();
+        }
+        if (parts.size() >= 6) {
+            out.amountText = parts[5].trimmed();
+        }
+        return out;
+    }
+};
+
 struct RestaurantSettings {
     QString restaurantName = QStringLiteral("Ольха");
     QString restaurantSubtitle = QStringLiteral("Ресторан • Минск");
@@ -134,6 +178,23 @@ struct GuestProfile {
     Money totalSpent;
     QString lastVisitDate;
     QString notes;
+
+    [[nodiscard]] static bool textHasAllergyKeyword(const QString& text) {
+        if (text.trimmed().isEmpty()) {
+            return false;
+        }
+        const QString low = text.toLower();
+        return low.contains(QStringLiteral("аллерг")) ||
+               low.contains(QStringLiteral("арахис")) ||
+               low.contains(QStringLiteral("орех")) ||
+               low.contains(QStringLiteral("лактоз")) ||
+               low.contains(QStringLiteral("глютен")) ||
+               low.contains(QStringLiteral("непереносим"));
+    }
+
+    [[nodiscard]] bool hasAllergyWarning() const {
+        return textHasAllergyKeyword(notes);
+    }
 };
 
 struct TableInfo {

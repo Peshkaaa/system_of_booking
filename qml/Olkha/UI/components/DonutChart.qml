@@ -246,12 +246,17 @@ Item {
                         hoverEnabled: true
                         onEntered: root.hoveredIndex = index
                         onExited: if (root.hoveredIndex === index) root.hoveredIndex = -1
-                        ToolTip.visible: containsMouse
-                        ToolTip.delay: 200
-                        ToolTip.text: (model.zoneName || "")
-                                      + " • Факт: " + (model.factRevenueText || "—")
-                                      + " • Ожидаемая: " + (model.totalExpectedText || "—")
-                                      + " (" + (model.bookingsCount || 0) + " бр., " + (model.guestsCount || 0) + " г.)"
+
+                        OToolTip {
+                            parent: rowMouse
+                            visible: rowMouse.containsMouse
+                            delay: 200
+                            maxWidth: 320
+                            text: (model.zoneName || "")
+                                  + " • Факт: " + (model.factRevenueText || "—")
+                                  + " • Ожидаемая: " + (model.totalExpectedText || "—")
+                                  + " (" + (model.bookingsCount || 0) + " бр., " + (model.guestsCount || 0) + " г.)"
+                        }
                     }
                 }
             }

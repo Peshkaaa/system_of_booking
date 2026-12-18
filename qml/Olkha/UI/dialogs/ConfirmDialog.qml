@@ -108,6 +108,7 @@ Popup {
             }
 
             OButton {
+                objectName: "confirmDialogAcceptBtn"
                 variant: root.danger ? "danger" : "primary"
                 iconName: root.danger ? "trash" : "check"
                 text: root.confirmLabel

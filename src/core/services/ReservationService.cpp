@@ -269,6 +269,51 @@ StatusResult ReservationService::updateComment(int reservationId, const QString&
     return reservationRepo_.updateComment(reservationId, newComment.trimmed());
 }
 
+StatusResult ReservationService::updatePreorder(int reservationId, const std::vector<PreorderItem>& items) {
+    const ReservationInfo cur = reservationRepo_.getReservationById(reservationId);
+    if (cur.id == 0) {
+        return StatusResult::err(QStringLiteral("Бронирование не найдено."));
+    }
+    if (cur.status != ReservationStatus::Confirmed && cur.status != ReservationStatus::Seated) {
+        return StatusResult::err(
+            QStringLiteral("Редактировать блюда можно только для подтверждённой брони или гостей за столом."));
+    }
+
+    // Валидируем каждое блюдо через dishRepo_ (исключая стоп-лист), фиксируем актуальную цену из БД
+    // и объединяем дубликаты dishId
+    std::vector<PreorderItem> validPreorder;
+    QMap<int, size_t> indexByDishId;
+    validPreorder.reserve(items.size());
+
+    for (auto item : items) {
+        if (item.quantity <= 0 || item.dishId <= 0) {
+            continue;
+        }
+        const DishInfo d = dishRepo_.getDishById(item.dishId);
+        if (d.id <= 0 || !d.isActive) {
+            const QString badName = !d.name.isEmpty() ? d.name
+                : (!item.dishName.isEmpty() ? item.dishName : QString("#%1").arg(item.dishId));
+            return StatusResult::err(
+                QString("Блюдо «%1» недоступно (выведено в стоп-лист или удалено из меню).").arg(badName));
+        }
+        const auto existingIt = indexByDishId.find(d.id);
+        if (existingIt != indexByDishId.end()) {
+            const qint64 sumQty = static_cast<qint64>(validPreorder[existingIt.value()].quantity) +
+                                  static_cast<qint64>(item.quantity);
+            validPreorder[existingIt.value()].quantity = static_cast<int>(std::clamp<qint64>(sumQty, 1, 999));
+        } else {
+            item.dishId = d.id;
+            item.dishName = d.name;
+            item.unitPrice = d.price;
+            item.quantity = std::clamp(item.quantity, 1, 999);
+            indexByDishId[d.id] = validPreorder.size();
+            validPreorder.push_back(std::move(item));
+        }
+    }
+
+    return reservationRepo_.updatePreorder(reservationId, validPreorder);
+}
+
 Result<CreatedReservation> ReservationService::seatFromWaitlist(int waitlistId, int preferredTableId) {
     const WaitlistInfo w = waitlistRepo_.getWaitlistById(waitlistId);
     if (w.id == 0) {

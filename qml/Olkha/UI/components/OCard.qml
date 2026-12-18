@@ -7,9 +7,11 @@ Rectangle {
     property string title: ""
     property string subtitle: ""
     property bool elevated: false
+    property bool showCloseButton: false
     property int padding: Theme.s4
     property int contentSpacing: Theme.s3
     default property alias content: bodyColumn.data
+    signal closeRequested()
 
     color: elevated ? Theme.surfaceRaised : Theme.surface
     radius: Theme.rLg
@@ -53,33 +55,50 @@ Rectangle {
         anchors.margins: root.padding
         spacing: root.contentSpacing
 
-        ColumnLayout {
+        RowLayout {
             Layout.fillWidth: true
             Layout.minimumWidth: 0
-            spacing: 2
-            visible: root.title.length > 0 || root.subtitle.length > 0
+            spacing: Theme.s2
+            visible: root.title.length > 0 || root.subtitle.length > 0 || root.showCloseButton
 
-            Text {
+            ColumnLayout {
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
-                visible: root.title.length > 0
-                text: root.title
-                color: Theme.textPrimary
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontLg
-                font.weight: Font.DemiBold
-                elide: Text.ElideRight
+                spacing: 2
+
+                Text {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    visible: root.title.length > 0
+                    text: root.title
+                    color: Theme.textPrimary
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontLg
+                    font.weight: Font.DemiBold
+                    elide: Text.ElideRight
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    visible: root.subtitle.length > 0
+                    text: root.subtitle
+                    color: Theme.textMuted
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSm
+                    elide: Text.ElideRight
+                }
             }
 
-            Text {
-                Layout.fillWidth: true
-                Layout.minimumWidth: 0
-                visible: root.subtitle.length > 0
-                text: root.subtitle
-                color: Theme.textMuted
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontSm
-                elide: Text.ElideRight
+            OButton {
+                objectName: "cardCloseBtn"
+                visible: root.showCloseButton
+                Layout.alignment: Qt.AlignTop
+                compact: true
+                variant: "ghost"
+                iconName: "close"
+                tooltipText: "Закрыть панель (Esc)"
+                onClicked: root.closeRequested()
             }
         }
 

@@ -187,6 +187,8 @@ private slots:
         QVERIFY(!ctrl.floorHeatmapMode());
         ctrl.setFloorLiveFeedOpen(true);
         QVERIFY(!ctrl.floorLiveFeedOpen());
+        ctrl.setFloorExpandedMode(true);
+        QVERIFY(!ctrl.floorExpandedMode());
         ctrl.setFloorEditMode(true);
         QVERIFY(!ctrl.floorEditMode());
         ctrl.stepDays(1);
@@ -202,6 +204,7 @@ private slots:
         QVERIFY(!ctrl.markReservationNoShow(1001));
         QVERIFY(!ctrl.rescheduleReservation(1001, 2, origDate, 14 * 60, 90));
         QVERIFY(!ctrl.updateReservationComment(1001, QStringLiteral("hack")));
+        QVERIFY(!ctrl.updateReservationPreorder(1001, QVariantList{}));
         QVERIFY(!ctrl.addWaitlist(QStringLiteral("W"), QStringLiteral("+375291112233"), 2, QString{}));
         QVERIFY(!ctrl.seatFromWaitlist(1, 0));
         QVERIFY(!ctrl.removeFromWaitlist(1));
@@ -220,6 +223,7 @@ private slots:
         QVERIFY(!ctrl.toggleStaffActive(2, false));
         QVERIFY(!ctrl.createManualBackup());
         QVERIFY(!ctrl.restoreBackup(QStringLiteral("any.sqlite3")));
+        QVERIFY(!ctrl.resetDemoDataToToday());
 
         // Корзина предзаказа, сайдбар и чтение ПДн/отчётов также защищены при заблокированном терминале
         ctrl.addDishByIdToCart(2, 1);
@@ -276,6 +280,7 @@ private slots:
         QVERIFY(!ctrl.toggleStaffActive(1, false));
         QVERIFY(!ctrl.createManualBackup());
         QVERIFY(!ctrl.restoreBackup(QStringLiteral("none.sqlite3")));
+        QVERIFY(!ctrl.resetDemoDataToToday());
         QVERIFY(!ctrl.saveGuestProfile(0, QStringLiteral("Bad"), QStringLiteral("+375291234567"), false, /*isBlacklisted=*/true, 0, QString{}));
 
         // Разрешённые для Хостес операционные действия
@@ -491,6 +496,281 @@ private slots:
         // 5. RBAC: Хостес не может импортировать фото блюд
         QVERIFY(ctrl.loginWithPin(QStringLiteral("1111")));
         QVERIFY(ctrl.importDishPhoto(srcPngPath).isEmpty());
+    }
+
+    void testPreorderEditingQrLoopCrmBadgesAndDemoReset() {
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+        const QString dbPath = tempDir.filePath(QStringLiteral("olkha_boost_app.db"));
+
+        Database db(QStringLiteral("test_app_boost_conn"));
+        const QDate refDate(2026, 10, 29);
+        QVERIFY(db.open(dbPath, true, refDate, false).isOk());
+
+        AppController ctrl(db);
+        ctrl.setSelectedDate(refDate.toString("yyyy-MM-dd"));
+        ctrl.setSelectedMinutes(19 * 60);
+
+        // 1. CRM-флаги на 2D-карте (VIP и Аллергия) + lookupGuestProfileByPhone
+        const QVariantMap allergyProf = ctrl.lookupGuestProfileByPhone(QStringLiteral("+375 (25) 944-55-66"));
+        QVERIFY(allergyProf.value(QStringLiteral("found")).toBool());
+        QVERIFY(allergyProf.value(QStringLiteral("hasAllergy")).toBool());
+        QVERIFY(!allergyProf.value(QStringLiteral("isVip")).toBool());
+
+        const QVariantMap vipProf = ctrl.lookupGuestProfileByPhone(QStringLiteral("+375447778899"));
+        QVERIFY(vipProf.value(QStringLiteral("found")).toBool());
+        QVERIFY(vipProf.value(QStringLiteral("isVip")).toBool());
+        QVERIFY(!vipProf.value(QStringLiteral("hasAllergy")).toBool());
+
+        // Стол #9 [V1] — Екатерина Новикова (VIP)
+        ctrl.setSelectedTableId(9);
+        const QVariantMap activeVip = ctrl.selectedTableActiveReservation();
+        QVERIFY(activeVip.value(QStringLiteral("hasActive")).toBool());
+        QVERIFY(activeVip.value(QStringLiteral("guestIsVip")).toBool());
+        QVERIFY(!activeVip.value(QStringLiteral("guestHasAllergy")).toBool());
+        QVERIFY(activeVip.value(QStringLiteral("canEditPreorder")).toBool());
+
+        // Стол #3 [T1] — Мария Савицкая (Аллергия на арахис, 20:00–22:00 пересекается с 19:00..21:00)
+        ctrl.setSelectedTableId(3);
+        const QVariantMap activeAllergy = ctrl.selectedTableActiveReservation();
+        QVERIFY(activeAllergy.value(QStringLiteral("hasActive")).toBool());
+        QVERIFY(activeAllergy.value(QStringLiteral("guestHasAllergy")).toBool());
+        QVERIFY(!activeAllergy.value(QStringLiteral("guestIsVip")).toBool());
+
+        // Проверяем роли фото в корзине предзаказа
+        ctrl.addDishByIdToCart(5, 1);
+        QCOMPARE(ctrl.preorderCartModel()->rowCount(), 1);
+        QVERIFY(ctrl.preorderCartModel()->data(ctrl.preorderCartModel()->index(0), PreorderCartModel::PhotoUrlRole)
+                    .toString().endsWith(QStringLiteral("dish_05.jpg")));
+        QCOMPARE(ctrl.preorderCartModel()->data(ctrl.preorderCartModel()->index(0), PreorderCartModel::CategoryRole).toString(),
+                 QStringLiteral("Горячее"));
+        ctrl.preorderCartModel()->clear();
+
+        // 2. Редактирование / дозаказ блюд для Online (со скидкой 5%) и Walk-in (без скидки)
+        const QVariantList walkInItems = {
+            QVariantMap{{QStringLiteral("dishId"), 1}, {QStringLiteral("quantity"), 2}}, // 2 * 32.00 = 64.00
+            QVariantMap{{QStringLiteral("dishId"), 5}, {QStringLiteral("quantity"), 1}}  // 1 * 78.00 = 78.00 => 142.00 BYN (без скидки!)
+        };
+        QVERIFY(ctrl.updateReservationPreorder(1003, walkInItems));
+        const QVariantMap det1003 = ctrl.getReservationDetails(1003);
+        QCOMPARE(det1003.value(QStringLiteral("finalTotalText")).toString(), QStringLiteral("142.00 BYN"));
+        QVERIFY(det1003.value(QStringLiteral("qrPayload")).toString().endsWith(QStringLiteral("142.00 BYN")));
+
+        const QVariantList onlineItems = {
+            QVariantMap{{QStringLiteral("dishId"), 5}, {QStringLiteral("quantity"), 2}} // 156.00 - 5% = 148.20 BYN
+        };
+        QVERIFY(ctrl.updateReservationPreorder(1001, onlineItems));
+        const QVariantMap det1001 = ctrl.getReservationDetails(1001);
+        QCOMPARE(det1001.value(QStringLiteral("finalTotalText")).toString(), QStringLiteral("148.20 BYN"));
+        QVERIFY(det1001.value(QStringLiteral("qrPayload")).toString().endsWith(QStringLiteral("148.20 BYN")));
+        QVERIFY(ctrl.toastMessage().contains(QStringLiteral("148.20 BYN")));
+
+        // VIP-стол #9 [V1] (minDeposit 150.00 BYN): если сумма блюд ниже депозита, применяется депозит!
+        const QVariantList smallVipItems = {
+            QVariantMap{{QStringLiteral("dishId"), 1}, {QStringLiteral("quantity"), 1}} // 32.00 - 5% = 30.40 < 150.00
+        };
+        QVERIFY(ctrl.updateReservationPreorder(1002, smallVipItems));
+        const QVariantMap det1002Small = ctrl.getReservationDetails(1002);
+        QCOMPARE(det1002Small.value(QStringLiteral("preorderTotalText")).toString(), QStringLiteral("30.40 BYN"));
+        QCOMPARE(det1002Small.value(QStringLiteral("finalTotalText")).toString(), QStringLiteral("150.00 BYN"));
+        QCOMPARE(det1002Small.value(QStringLiteral("depositApplied")).toBool(), true);
+
+        // 3. Замкнутый цикл ISO QR-пропуска с другой даты смены
+        ctrl.setSelectedDate(QStringLiteral("2026-11-15"));
+        QCOMPARE(ctrl.reservationsModel()->rowCount(), 0);
+
+        // Подтверждённая бронь BK-1001 -> первым результатом идёт быстрое действие Check-in по QR!
+        const QVariantList qrHitsConfirmed = ctrl.globalSearch(det1001.value(QStringLiteral("qrPayload")).toString());
+        QVERIFY(qrHitsConfirmed.size() >= 2);
+        const QVariantMap firstHit = qrHitsConfirmed.first().toMap();
+        QCOMPARE(firstHit.value(QStringLiteral("kind")).toString(), QStringLiteral("action"));
+        QCOMPARE(firstHit.value(QStringLiteral("actionKey")).toString(), QStringLiteral("qr_checkin"));
+        QCOMPARE(firstHit.value(QStringLiteral("targetId")).toInt(), 1001);
+        QCOMPARE(firstHit.value(QStringLiteral("tableId")).toInt(), 1);
+        QCOMPARE(firstHit.value(QStringLiteral("visitDate")).toString(), QStringLiteral("2026-10-29"));
+
+        const QVariantMap secondHit = qrHitsConfirmed.at(1).toMap();
+        QCOMPARE(secondHit.value(QStringLiteral("kind")).toString(), QStringLiteral("reservation"));
+        QCOMPARE(secondHit.value(QStringLiteral("visitDate")).toString(), QStringLiteral("2026-10-29"));
+        QCOMPARE(secondHit.value(QStringLiteral("targetId")).toInt(), 1);
+
+        // Уже посаженная бронь BK-1002 -> первым результатом сразу идёт бронь (без лишнего Check-in)
+        const QVariantList qrHitsSeated = ctrl.globalSearch(QStringLiteral("OLKHA|BK-1002|2026-10-29|18:00|V1|307.80 BYN"));
+        QVERIFY(!qrHitsSeated.isEmpty());
+        QCOMPARE(qrHitsSeated.first().toMap().value(QStringLiteral("kind")).toString(), QStringLiteral("reservation"));
+        QCOMPARE(qrHitsSeated.first().toMap().value(QStringLiteral("visitDate")).toString(), QStringLiteral("2026-10-29"));
+        QCOMPARE(qrHitsSeated.first().toMap().value(QStringLiteral("targetId")).toInt(), 9);
+
+        // Сканирование QR в фильтр Журнала с другой даты и ПРИ НЕСОВПАДАЮЩЕМ фильтре статуса ("confirmed" при брони "seated")!
+        ctrl.setReservationFilters(QStringLiteral("OLKHA|BK-1002|2026-10-29|18:00|V1|150.00 BYN"),
+                                   QStringLiteral("confirmed"), QStringLiteral("walk_in"));
+        QCOMPARE(ctrl.selectedDate(), QStringLiteral("2026-10-29"));
+        QCOMPARE(ctrl.reservationsModel()->rowCount(), 1);
+        QCOMPARE(ctrl.reservationsModel()->reservationAtRow(0).bookingCode, QStringLiteral("BK-1002"));
+
+        // 4. Сброс демо-данных на сегодня через AppController сбрасывает устаревшие фильтры, сохраняет сессию и делает бэкап
+        ctrl.setCapacityFilter(6);
+        ctrl.setFloorSearchQuery(QStringLiteral("несуществующий_гость"));
+        ctrl.setFloorEditMode(true);
+        ctrl.setReviewFilters(9, 0);
+        ctrl.setAuditSearch(QStringLiteral("несуществующая_запись_аудита"));
+        QCOMPARE(ctrl.auditModel()->rowCount(), 0);
+        const int backupsBefore = ctrl.backupFiles().size();
+        QSignalSpy filtersResetSpy(&ctrl, &AppController::filtersReset);
+        QVERIFY(ctrl.resetDemoDataToToday());
+        QCOMPARE(filtersResetSpy.count(), 1);
+        QCOMPARE(ctrl.selectedDate(), QDate::currentDate().toString("yyyy-MM-dd"));
+        QCOMPARE(ctrl.capacityFilter(), 0);
+        QCOMPARE(ctrl.floorSearchQuery(), QString{});
+        QCOMPARE(ctrl.floorEditMode(), false);
+        QCOMPARE(ctrl.reservationsModel()->rowCount(), 4);
+        QCOMPARE(ctrl.reviewModel()->rowCount(), 4);
+        QVERIFY(ctrl.backupFiles().size() >= backupsBefore + 1);
+        QVERIFY(!ctrl.isLocked());
+        QVERIFY(ctrl.isManager());
+        // В журнале аудита зафиксирован сброс (и фильтр аудита сброшен)
+        QVERIFY(ctrl.auditModel()->rowCount() > 0);
+        QCOMPARE(ctrl.auditModel()->data(ctrl.auditModel()->index(0), AuditLogModel::ActionRole).toString(),
+                 QStringLiteral("Сброс демо-данных на сегодня"));
+
+        // 5. Восстановление из страховочного бэкапа также сбрасывает все активные фильтры и испускает filtersReset()
+        const QString safetyBackupEntry = ctrl.backupFiles().first();
+        ctrl.setCapacityFilter(4);
+        ctrl.setFloorSearchQuery(QStringLiteral("V1"));
+        ctrl.setFloorEditMode(true);
+        ctrl.setGuestFilters(QStringLiteral("Новикова"), QStringLiteral("vip"));
+        ctrl.setMenuFilters(QStringLiteral("Десерты"), QStringLiteral("хит шефа"), QStringLiteral("тирамису"), 50.0);
+        ctrl.setReviewFilters(9, 5);
+        ctrl.setAuditSearch(QStringLiteral("несуществующая_запись"));
+        QVERIFY(ctrl.restoreBackup(safetyBackupEntry));
+        QCOMPARE(filtersResetSpy.count(), 2);
+        QCOMPARE(ctrl.capacityFilter(), 0);
+        QCOMPARE(ctrl.floorSearchQuery(), QString{});
+        QCOMPARE(ctrl.floorEditMode(), false);
+        QCOMPARE(ctrl.guestModel()->rowCount(), 5);
+        QCOMPARE(ctrl.dishModel()->rowCount(), 14);
+        QCOMPARE(ctrl.reviewModel()->rowCount(), 4);
+        QVERIFY(ctrl.auditModel()->rowCount() > 0);
+
+        // 6. Хостес может редактировать предзаказ активной брони, но по-прежнему не может сбрасывать демо-данные
+        ctrl.setSelectedDate(refDate.toString("yyyy-MM-dd"));
+        QVERIFY(ctrl.loginWithPin(QStringLiteral("1111")));
+        QVERIFY(!ctrl.isManager());
+        QVERIFY(ctrl.updateReservationPreorder(1003, {
+            QVariantMap{{QStringLiteral("dishId"), 1}, {QStringLiteral("quantity"), 1}}
+        }));
+        QCOMPARE(ctrl.getReservationDetails(1003).value(QStringLiteral("finalTotalText")).toString(),
+                 QStringLiteral("32.00 BYN"));
+        QVERIFY(!ctrl.resetDemoDataToToday());
+    }
+
+    void testStaffBoundPinLoginBruteForceLockoutAndExpandedMode() {
+        Database db(QStringLiteral("test_app_pin_lockout_conn"));
+        const QDate refDate(2026, 10, 29);
+        QVERIFY(db.open(QStringLiteral(":memory:"), true, refDate).isOk());
+
+        AppController ctrl(db);
+        ctrl.setSelectedDate(refDate.toString("yyyy-MM-dd"));
+
+        // Проверка дополнительных полей getReservationDetails для поповера «?»
+        const QVariantMap det1002 = ctrl.getReservationDetails(1002);
+        QCOMPARE(det1002.value(QStringLiteral("bookingCode")).toString(), QStringLiteral("BK-1002"));
+        QCOMPARE(det1002.value(QStringLiteral("canCheckOut")).toBool(), true);
+        QCOMPARE(det1002.value(QStringLiteral("canReschedule")).toBool(), true);
+        QCOMPARE(det1002.value(QStringLiteral("hasDiscount")).toBool(), true);
+        QVERIFY(det1002.value(QStringLiteral("totalPortions")).toInt() > 0);
+
+        // Проверка floorExpandedMode
+        QVERIFY(!ctrl.floorExpandedMode());
+        ctrl.setFloorExpandedMode(true);
+        QVERIFY(ctrl.floorExpandedMode());
+        ctrl.setFloorExpandedMode(false);
+        QVERIFY(!ctrl.floorExpandedMode());
+
+        // 1. Строгая привязка PIN к выбранному сотруднику (чужой PIN отклоняется)
+        ctrl.lockTerminal();
+        QVERIFY(ctrl.isLocked());
+        QCOMPARE(ctrl.pinFailedAttempts(), 0);
+        QCOMPARE(ctrl.pinLockoutSecondsRemaining(), 0);
+
+        // Выбираем Максима (#1, PIN 0000), но вводим PIN Анны ("1111") -> отказ!
+        QVERIFY(!ctrl.loginStaffWithPin(1, QStringLiteral("1111")));
+        QVERIFY(ctrl.isLocked());
+        QCOMPARE(ctrl.pinFailedAttempts(), 1);
+
+        // Выбираем Анну (#2, PIN 1111), но вводим PIN Максима ("0000") -> отказ!
+        QVERIFY(!ctrl.loginStaffWithPin(2, QStringLiteral("0000")));
+        QVERIFY(ctrl.isLocked());
+        QCOMPARE(ctrl.pinFailedAttempts(), 2);
+
+        // Свой PIN для Анны (#2) пускает и сбрасывает счётчик неудачных попыток в 0
+        QVERIFY(ctrl.loginStaffWithPin(2, QStringLiteral("1111")));
+        QVERIFY(!ctrl.isLocked());
+        QVERIFY(!ctrl.isManager());
+        QCOMPARE(ctrl.currentStaffId(), 2);
+        QCOMPARE(ctrl.pinFailedAttempts(), 0);
+        QCOMPARE(ctrl.pinLockoutSecondsRemaining(), 0);
+
+        // 2. Временная блокировка после 5 подряд неверных попыток (30s -> 60s -> 120s) + аудит
+        ctrl.lockTerminal();
+        for (int attempt = 1; attempt <= 4; ++attempt) {
+            QVERIFY(!ctrl.loginStaffWithPin(1, QStringLiteral("9999")));
+            QCOMPARE(ctrl.pinFailedAttempts(), attempt);
+            QCOMPARE(ctrl.pinLockoutSecondsRemaining(), 0);
+        }
+
+        // 5-я неверная попытка включает блокировку на 30 секунд и пишет событие в audit_log
+        QVERIFY(!ctrl.loginStaffWithPin(1, QStringLiteral("9999")));
+        QCOMPARE(ctrl.pinFailedAttempts(), 5);
+        QCOMPARE(ctrl.pinLockoutSecondsRemaining(), 30);
+
+        // Даже верный PIN во время блокировки должен быть отклонён!
+        QVERIFY(!ctrl.loginStaffWithPin(1, QStringLiteral("0000")));
+        QVERIFY(!ctrl.loginWithPin(QStringLiteral("0000")));
+        QVERIFY(!ctrl.trySilentPinLogin(QStringLiteral("0000")));
+        QVERIFY(ctrl.isLocked());
+
+        // Запись «Временная блокировка PIN» присутствует в журнале аудита
+        bool foundAuditLock = false;
+        for (int row = 0; row < ctrl.auditModel()->rowCount(); ++row) {
+            const QString act = ctrl.auditModel()->data(
+                ctrl.auditModel()->index(row), AuditLogModel::ActionRole).toString();
+            if (act == QStringLiteral("Временная блокировка PIN")) {
+                foundAuditLock = true;
+                break;
+            }
+        }
+        QVERIFY2(foundAuditLock, "Expected 'Временная блокировка PIN' record in audit_log");
+
+        // Реальный 1-секундный тик QTimer уменьшает счётчик обратного отсчёта
+        QTest::qWait(1150);
+        QVERIFY2(ctrl.pinLockoutSecondsRemaining() <= 29 && ctrl.pinLockoutSecondsRemaining() > 0,
+                 qPrintable(QString("Expected countdown <= 29, got %1").arg(ctrl.pinLockoutSecondsRemaining())));
+
+        // Завершаем первую блокировку -> ещё 5 ошибок дают 60 секунд -> ещё 5 ошибок дают 120 секунд
+        ctrl.advancePinLockoutForTest(30);
+        QCOMPARE(ctrl.pinLockoutSecondsRemaining(), 0);
+        for (int i = 0; i < 5; ++i) {
+            QVERIFY(!ctrl.loginStaffWithPin(1, QStringLiteral("8888")));
+        }
+        QCOMPARE(ctrl.pinFailedAttempts(), 10);
+        QCOMPARE(ctrl.pinLockoutSecondsRemaining(), 60);
+
+        ctrl.advancePinLockoutForTest(60);
+        QCOMPARE(ctrl.pinLockoutSecondsRemaining(), 0);
+        for (int i = 0; i < 5; ++i) {
+            QVERIFY(!ctrl.loginStaffWithPin(1, QStringLiteral("7777")));
+        }
+        QCOMPARE(ctrl.pinFailedAttempts(), 15);
+        QCOMPARE(ctrl.pinLockoutSecondsRemaining(), 120);
+
+        // После снятия блокировки успешный вход сбрасывает счётчик неудач в 0
+        ctrl.advancePinLockoutForTest(120);
+        QVERIFY(ctrl.loginStaffWithPin(1, QStringLiteral("0000")));
+        QVERIFY(!ctrl.isLocked());
+        QVERIFY(ctrl.isManager());
+        QCOMPARE(ctrl.pinFailedAttempts(), 0);
+        QCOMPARE(ctrl.pinLockoutSecondsRemaining(), 0);
     }
 };
 

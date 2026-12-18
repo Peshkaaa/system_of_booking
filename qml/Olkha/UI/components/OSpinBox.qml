@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Templates as T
 import Olkha.UI
 
 ColumnLayout {
@@ -34,7 +35,7 @@ ColumnLayout {
     Rectangle {
         Layout.fillWidth: true
         implicitWidth: 132
-        implicitHeight: 33
+        implicitHeight: 34
         radius: Theme.rMd
         color: Theme.surfaceInput
         border.width: 1
@@ -42,17 +43,48 @@ ColumnLayout {
 
         RowLayout {
             anchors.fill: parent
-            anchors.margins: 3
-            spacing: 2
+            anchors.margins: 4
+            spacing: 4
 
-            OButton {
+            T.AbstractButton {
+                id: minusBtn
                 objectName: "spinMinusBtn"
-                compact: true
-                variant: "ghost"
-                text: "−"
-                Layout.preferredWidth: 28
-                Layout.minimumWidth: 28
+                Layout.preferredWidth: 26
+                Layout.preferredHeight: 26
+                Layout.minimumWidth: 26
+                Layout.minimumHeight: 26
+                Layout.alignment: Qt.AlignVCenter
+                hoverEnabled: true
+                focusPolicy: Qt.ClickFocus
                 enabled: root.value > root.from
+                opacity: enabled ? 1.0 : 0.42
+                scale: (down && enabled) ? 0.94 : 1.0
+
+                Behavior on opacity { NumberAnimation { duration: 110 } }
+                Behavior on scale { NumberAnimation { duration: 80; easing.type: Easing.OutCubic } }
+
+                background: Rectangle {
+                    radius: Theme.rSm
+                    color: (minusBtn.down && minusBtn.enabled)
+                        ? Theme.accentSubtle
+                        : ((minusBtn.hovered && minusBtn.enabled) ? Theme.surfaceHover : Theme.surfaceRaised)
+                    border.width: 1
+                    border.color: (minusBtn.hovered && minusBtn.enabled) ? Theme.borderStrong : Theme.borderSubtle
+
+                    Behavior on color { ColorAnimation { duration: 100 } }
+                }
+
+                contentItem: Item {
+                    Rectangle {
+                        anchors.centerIn: parent
+                        width: 10
+                        height: 1.6
+                        radius: 0.8
+                        antialiasing: true
+                        color: Theme.textPrimary
+                    }
+                }
+
                 onClicked: {
                     var nextVal = Math.max(root.from, root.value - root.stepSize)
                     if (!root.controlled) {
@@ -74,14 +106,53 @@ ColumnLayout {
                 elide: Text.ElideRight
             }
 
-            OButton {
+            T.AbstractButton {
+                id: plusBtn
                 objectName: "spinPlusBtn"
-                compact: true
-                variant: "ghost"
-                text: "+"
-                Layout.preferredWidth: 28
-                Layout.minimumWidth: 28
+                Layout.preferredWidth: 26
+                Layout.preferredHeight: 26
+                Layout.minimumWidth: 26
+                Layout.minimumHeight: 26
+                Layout.alignment: Qt.AlignVCenter
+                hoverEnabled: true
+                focusPolicy: Qt.ClickFocus
                 enabled: root.value < root.to
+                opacity: enabled ? 1.0 : 0.42
+                scale: (down && enabled) ? 0.94 : 1.0
+
+                Behavior on opacity { NumberAnimation { duration: 110 } }
+                Behavior on scale { NumberAnimation { duration: 80; easing.type: Easing.OutCubic } }
+
+                background: Rectangle {
+                    radius: Theme.rSm
+                    color: (plusBtn.down && plusBtn.enabled)
+                        ? Theme.accentSubtle
+                        : ((plusBtn.hovered && plusBtn.enabled) ? Theme.surfaceHover : Theme.surfaceRaised)
+                    border.width: 1
+                    border.color: (plusBtn.hovered && plusBtn.enabled) ? Theme.borderStrong : Theme.borderSubtle
+
+                    Behavior on color { ColorAnimation { duration: 100 } }
+                }
+
+                contentItem: Item {
+                    Rectangle {
+                        anchors.centerIn: parent
+                        width: 10
+                        height: 1.6
+                        radius: 0.8
+                        antialiasing: true
+                        color: Theme.textPrimary
+                    }
+                    Rectangle {
+                        anchors.centerIn: parent
+                        width: 1.6
+                        height: 10
+                        radius: 0.8
+                        antialiasing: true
+                        color: Theme.textPrimary
+                    }
+                }
+
                 onClicked: {
                     var nextVal = Math.min(root.to, root.value + root.stepSize)
                     if (!root.controlled) {

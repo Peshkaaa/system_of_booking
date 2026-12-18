@@ -404,12 +404,16 @@ Rectangle {
                                     property real pressSceneY: 0
                                     property int targetRowIdx: rowRect.rowIdx
 
-                                    ToolTip.visible: containsMouse && !resBlock.isDraggingMove && !resBlock.isResizingDur
-                                    ToolTip.delay: 250
-                                    ToolTip.text: modelData.bookingCode + " • " + modelData.intervalText + " • " + modelData.guestName
-                                                  + " (" + modelData.partySize + " чел.) — " + modelData.statusLabel
-                                                  + (resBlock.overdue ? " • ОПАЗДЫВАЕТ" : "")
-                                                  + (resBlock.editable ? "\nПеретащите для переноса • потяните правый край для изменения длительности" : "")
+                                    OToolTip {
+                                        parent: moveArea
+                                        visible: moveArea.containsMouse && !resBlock.isDraggingMove && !resBlock.isResizingDur
+                                        delay: 250
+                                        maxWidth: 340
+                                        text: modelData.bookingCode + " • " + modelData.intervalText + " • " + modelData.guestName
+                                              + " (" + modelData.partySize + " чел.) — " + modelData.statusLabel
+                                              + (resBlock.overdue ? " • ОПАЗДЫВАЕТ" : "")
+                                              + (resBlock.editable ? "\nПеретащите для переноса • потяните правый край для изменения длительности" : "")
+                                    }
 
                                     onPressed: function(mouse) {
                                         var p = mapToItem(root, mouse.x, mouse.y)
