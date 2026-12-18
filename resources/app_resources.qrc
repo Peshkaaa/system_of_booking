@@ -1,0 +1,5 @@
+<RCC>
+    <qresource prefix="/olkha/icons">
+        <file>olkha.png</file>
+    </qresource>
+</RCC>

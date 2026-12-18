@@ -2,6 +2,7 @@
 #include "app/DishImageProvider.hpp"
 #include "data/Database.hpp"
 #include <QGuiApplication>
+#include <QIcon>
 #include <QLibrary>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
@@ -32,6 +33,7 @@ int main(int argc, char* argv[]) {
     QGuiApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("OlkhaBooking"));
     app.setOrganizationName(QStringLiteral("OlkhaMinsk"));
+    app.setWindowIcon(QIcon(QStringLiteral(":/olkha/icons/olkha.png")));
 
     Olkha::Database db;
     const QString dbPath = Olkha::Database::resolveDefaultDatabasePath();

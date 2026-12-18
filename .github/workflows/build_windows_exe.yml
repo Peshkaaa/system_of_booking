@@ -1,11 +1,15 @@
-name: Build & Test Olkha Booking (Qt 6.8 + QML + SQLite)
+name: Build, Test & Release Olkha Booking (Qt 6.8 + QML + SQLite)
 
 on:
   push:
     branches: [ "**" ]
+    tags: [ "v*" ]
   pull_request:
     branches: [ "**" ]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -17,6 +21,21 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Determine release version
+        id: meta
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -match '^v(.+)$') {
+            $tag = $env:GITHUB_REF_NAME
+            $ver = $Matches[1]
+          } else {
+            $tag = 'v1.0.0'
+            $ver = '1.0.0'
+          }
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Version=$ver Tag=$tag"
 
       - name: Install Qt 6.8
         uses: jurplel/install-qt-action@v4
@@ -54,9 +73,92 @@ jobs:
           Copy-Item -Path $exeItem.FullName -Destination $outDir
 
           windeployqt --release --no-translations --qmldir "$env:GITHUB_WORKSPACE/qml" "$outDir/OlkhaBooking.exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Upload Windows Portable Release
+      - name: Package Portable ZIP & Build Inno Setup Installer
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.meta.outputs.version }}"
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $artDir = "$env:GITHUB_WORKSPACE/release_artifacts"
+          New-Item -ItemType Directory -Force -Path $artDir | Out-Null
+
+          # 1. Портативный ZIP (с папкой data/ внутри для портативного режима)
+          $zipPath = "$artDir/OlkhaBooking-$tag-Windows-x64-Portable.zip"
+          Compress-Archive -Path "$env:GITHUB_WORKSPACE/release_dist/*" -DestinationPath $zipPath -CompressionLevel Optimal -Force
+
+          # 2. Установщик Windows через Inno Setup 6 (без admin-прав, с ярлыком на рабочий стол)
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) {
+            $candidate = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            if (Test-Path $candidate) { $iscc = $candidate }
+          }
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          if (-not (Test-Path $iscc)) {
+            Write-Error "Inno Setup Compiler (ISCC.exe) не найден!"
+            exit 1
+          }
+
+          $setupBase = "OlkhaBooking-$tag-Windows-x64-Setup"
+          & $iscc "/DAppVersion=$ver" "/DSourceDir=$env:GITHUB_WORKSPACE\release_dist" "/DOutputDir=$artDir" "/DOutputBaseName=$setupBase" "$env:GITHUB_WORKSPACE\installer\olkha_setup.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          Get-ChildItem $artDir | Select-Object Name, @{N='MB';E={[math]::Round($_.Length/1MB,2)}}
+
+      - name: Upload Windows Portable & Installer Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: OlkhaBooking_Windows_x64
-          path: release_dist
+          path: release_artifacts
+
+      - name: Publish GitHub Release on Tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $artDir = "$env:GITHUB_WORKSPACE/release_artifacts"
+          $zipFile = "$artDir/OlkhaBooking-$tag-Windows-x64-Portable.zip"
+          $setupFile = "$artDir/OlkhaBooking-$tag-Windows-x64-Setup.exe"
+
+          $notesTemplate = @'
+          ## Ресторан «Ольха» — Система бронирования и управления залом (__TAG__)
+
+          Десктопное приложение для хостес и управляющего ресторана на **C++20**, **Qt 6.8 Quick/QML** и **SQLite 3** (схема БД v3).
+
+          ### Что скачать
+          - **`OlkhaBooking-__TAG__-Windows-x64-Setup.exe`** — установщик Windows с мастером установки, ярлыком на Рабочий стол и в меню «Пуск» (не требует прав администратора, база данных хранится в `%APPDATA%\OlkhaMinsk\OlkhaBooking`).
+          - **`OlkhaBooking-__TAG__-Windows-x64-Portable.zip`** — портативная версия без установки: распакуйте архив и запустите `OlkhaBooking.exe` (база хранится рядом в папке `data\olkha.db`).
+
+          ### Основные возможности релиза
+          - **Интерактивная 2D-карта зала (изотропный чертёж 16:10)** с двумя приватными VIP-ложами, Контактным баром у входа, тепловой картой выручки, живой лентой смены, конструктором Drag & Drop и полноэкранным режимом «Развернуть зал».
+          - **Шахматка дня (`DayGanttView`)** с перетаскиванием и изменением длительности броней мышью (шаг 30 мин), включая ночные смены после `00:00 (+1)`.
+          - **Авторское меню (14 встроенных фото блюд)**, редактор блюд с загрузкой собственных фото (`DishImageProvider`), дозаказ/редактирование блюд для активных броней и `Walk-in`.
+          - **Настоящий сканируемый QR-код ISO/IEC 18004** на бумажном пречеке (с экспортом TXT / CSV / HTML) и обратная посадка по скану QR-пропуска через `Ctrl+K`.
+          - **Умные рекомендации:** пятифакторный скоринг столов до 99% и «Гастрономический сомелье» (сеты по курсам под бюджет и диету).
+          - **CRM-база гостей**, детектор аллергий, отзывы 1–5 ★, аналитика за 1 / 7 / 30 дней с векторными графиками.
+          - **Безопасность и надёжность:** ролевой доступ (Управляющий / Хостес), выбор профиля и PIN с `PBKDF2-HMAC-SHA256` (100 000 итераций), защита от перебора (Lockout 30с/60с/120с), журнал аудита, транзакции `WAL + BEGIN IMMEDIATE`, горячие бэкапы `VACUUM INTO` и восстановление с `PRAGMA integrity_check`.
+
+          ### Стартовые PIN-коды для демонстрации
+          - **Управляющий (`Максим В.`):** `0000`
+          - **Хостес (`Анна К.`):** `1111`
+          '@
+          $notes = $notesTemplate.Replace('__TAG__', $tag)
+
+          $notesPath = "$env:RUNNER_TEMP/release_notes.md"
+          [System.IO.File]::WriteAllText($notesPath, $notes, [System.Text.UTF8Encoding]::new($false))
+
+          # Если релиз с таким тегом уже существует — пересоздаём чисто
+          gh release view "$tag" 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release delete "$tag" --yes
+          }
+
+          gh release create "$tag" "$setupFile" "$zipFile" `
+            --title "Ольха $tag — Windows x64 (Установщик и Portable)" `
+            --notes-file "$notesPath"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

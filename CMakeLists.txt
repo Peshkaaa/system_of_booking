@@ -40,8 +40,16 @@ add_subdirectory(src/core)
 add_subdirectory(src/data)
 add_subdirectory(qml/Olkha/UI)
 
+set(OLKHA_APP_RESOURCES
+    resources/app_resources.qrc
+)
+if(WIN32)
+    list(APPEND OLKHA_APP_RESOURCES resources/app.rc)
+endif()
+
 qt_add_executable(OlkhaBooking
     src/main.cpp
+    ${OLKHA_APP_RESOURCES}
 )
 
 set_target_properties(OlkhaBooking PROPERTIES
