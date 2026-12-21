@@ -71,6 +71,10 @@ target_link_libraries(OlkhaBooking PRIVATE
     Qt6::Svg
 )
 
+if(WIN32)
+    target_link_libraries(OlkhaBooking PRIVATE ole32 uuid)
+endif()
+
 add_subdirectory(tools/snapshot)
 add_subdirectory(tests)
 

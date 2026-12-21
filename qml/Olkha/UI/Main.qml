@@ -16,24 +16,52 @@ ApplicationWindow {
     color: Theme.bg
 
     readonly property bool isFullScreen: visibility === Window.FullScreen
+    property bool pendingFullScreen: false
+
+    function completeFullScreenTransition() {
+        if (!pendingFullScreen)
+            return
+        pendingFullScreen = false
+        showFullScreen()
+        requestActivate()
+    }
+
+    function exitFullScreen() {
+        var wasPending = pendingFullScreen
+        pendingFullScreen = false
+        if (visibility === Window.FullScreen || wasPending) {
+            showMaximized()
+            requestActivate()
+        }
+    }
 
     function toggleFullScreen() {
-        if (visibility === Window.FullScreen) {
-            showMaximized()
+        if (visibility === Window.FullScreen || pendingFullScreen) {
+            exitFullScreen()
+            return
+        }
+        if (visibility === Window.Maximized) {
+            // Снимаем WS_MAXIMIZE перед переходом в FullScreen, чтобы Windows 11 скрывала панель задач
+            pendingFullScreen = true
+            showNormal()
+            Qt.callLater(mainWindow.completeFullScreenTransition)
         } else {
             showFullScreen()
+            requestActivate()
         }
     }
 
     Shortcut {
         sequence: "F11"
+        autoRepeat: false
         onActivated: mainWindow.toggleFullScreen()
     }
 
     Shortcut {
         sequence: "Escape"
-        enabled: mainWindow.isFullScreen
-        onActivated: mainWindow.showMaximized()
+        autoRepeat: false
+        enabled: mainWindow.isFullScreen || mainWindow.pendingFullScreen
+        onActivated: mainWindow.exitFullScreen()
     }
 
     AppShell {
